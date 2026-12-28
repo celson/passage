@@ -16,8 +16,6 @@ import app.passage.feature.sync.ui.SyncViewModel
 import app.passage.feature.vault.ui.VaultScreen
 import app.passage.feature.vault.ui.VaultViewModel
 import org.koin.androidx.compose.koinViewModel
-import java.net.URLDecoder
-import java.net.URLEncoder
 
 sealed class Screen(val route: String) {
     data object Vault : Screen("vault")
@@ -25,14 +23,12 @@ sealed class Screen(val route: String) {
 
     data object SecretDetail : Screen("secret_detail/{path}") {
         fun createRoute(relativePath: String): String =
-            "secret_detail/${URLEncoder.encode(relativePath, "UTF-8")}"
+            "secret_detail/${routeArg(relativePath)}"
     }
 
     data object SecretEditor : Screen("secret_editor?folder={folder}&path={path}") {
         fun createRoute(folder: String = "", existingPath: String? = null): String {
-            val encodedFolder = URLEncoder.encode(folder, "UTF-8")
-            val encodedPath = existingPath?.let { URLEncoder.encode(it, "UTF-8") } ?: ""
-            return "secret_editor?folder=$encodedFolder&path=$encodedPath"
+            return "secret_editor?folder=${routeArg(folder)}&path=${routeArg(existingPath.orEmpty())}"
         }
     }
 }
@@ -72,8 +68,7 @@ fun AppNavHost(
             route = Screen.SecretDetail.route,
             arguments = listOf(navArgument("path") { type = NavType.StringType })
         ) { backStackEntry ->
-            val encodedPath = backStackEntry.arguments?.getString("path") ?: ""
-            val relativePath = URLDecoder.decode(encodedPath, "UTF-8")
+            val relativePath = backStackEntry.arguments?.getString("path") ?: ""
             val viewModel: SecretDetailViewModel = koinViewModel()
 
             SecretDetailScreen(
@@ -100,9 +95,8 @@ fun AppNavHost(
                 }
             )
         ) { backStackEntry ->
-            val folder = URLDecoder.decode(backStackEntry.arguments?.getString("folder") ?: "", "UTF-8")
-            val pathArg = backStackEntry.arguments?.getString("path") ?: ""
-            val existingPath = if (pathArg.isNotEmpty()) URLDecoder.decode(pathArg, "UTF-8") else null
+            val folder = backStackEntry.arguments?.getString("folder") ?: ""
+            val existingPath = backStackEntry.arguments?.getString("path")?.takeIf { it.isNotEmpty() }
 
             val viewModel: SecretEditorViewModel = koinViewModel()
 

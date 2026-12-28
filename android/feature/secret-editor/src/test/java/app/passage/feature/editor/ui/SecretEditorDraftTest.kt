@@ -112,6 +112,15 @@ class SecretEditorDraftTest {
     }
 
     @Test
+    fun onlyASecretWithoutPasswordMayStayWithoutOne() {
+        assertFalse(open().isPasswordOptional)
+        assertFalse(open(path = null).isPasswordOptional)
+
+        repository.secret = repository.secret.copy(password = "")
+        assertTrue(open().isPasswordOptional)
+    }
+
+    @Test
     fun storesEditsWithoutWaitingForTheLock() {
         open().notes.value = "outra nota"
         settle()

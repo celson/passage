@@ -94,6 +94,30 @@ fun SyncScreen(
         }
     }
 
+    var confirmNewSshKey by remember { mutableStateOf(false) }
+    var confirmClearIdentities by remember { mutableStateOf(false) }
+
+    if (confirmNewSshKey) {
+        ConfirmDialog(
+            title = "Gerar outra chave SSH?",
+            text = "A chave atual será apagada e não pode ser recuperada. A sincronização por SSH só volta a " +
+                "funcionar depois que você cadastrar a nova chave no seu provedor Git.",
+            action = "Gerar outra",
+            onConfirm = { viewModel.generateNewSshKey() },
+            onDismiss = { confirmNewSshKey = false }
+        )
+    }
+    if (confirmClearIdentities) {
+        ConfirmDialog(
+            title = "Remover as chaves age?",
+            text = "Sem elas não é possível abrir nenhuma senha. Se você não tem uma cópia fora deste aparelho, " +
+                "o acesso às senhas se perde para sempre.",
+            action = "Remover",
+            onConfirm = { viewModel.clearIdentities() },
+            onDismiss = { confirmClearIdentities = false }
+        )
+    }
+
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -184,7 +208,7 @@ fun SyncScreen(
                             Text("Copiar Chave Pública")
                         }
 
-                        TextButton(onClick = { viewModel.generateNewSshKey() }) {
+                        TextButton(onClick = { confirmNewSshKey = true }) {
                             Text("Regerar")
                         }
                     }
@@ -271,7 +295,7 @@ fun SyncScreen(
                             Text("Importar chave")
                         }
                         if (identityCount > 0) {
-                            TextButton(onClick = { viewModel.clearIdentities() }) {
+                            TextButton(onClick = { confirmClearIdentities = true }) {
                                 Text("Remover chaves")
                             }
                         }
@@ -513,6 +537,28 @@ fun SyncScreen(
             Spacer(modifier = Modifier.height(32.dp))
         }
     }
+}
+
+/** Asks before something that cannot be undone. */
+@Composable
+private fun ConfirmDialog(
+    title: String,
+    text: String,
+    action: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(text) },
+        confirmButton = {
+            TextButton(onClick = { onDismiss(); onConfirm() }) {
+                Text(action, color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
+    )
 }
 
 @Composable

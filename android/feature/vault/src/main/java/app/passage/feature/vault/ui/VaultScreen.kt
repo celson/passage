@@ -1,5 +1,6 @@
 package app.passage.feature.vault.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -16,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Search
@@ -33,11 +35,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -48,13 +49,17 @@ import app.passage.core.domain.model.VaultFolder
 import app.passage.core.domain.usecase.GetVaultTreeUseCase
 import app.passage.core.security.DraftStore
 import app.passage.core.security.SavedDraft
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 sealed class VaultUiState {
@@ -75,17 +80,57 @@ class VaultViewModel(
         draftStore.refresh()
     }
 
-    val uiState: StateFlow<VaultUiState> = getVaultTreeUseCase()
-        .map<VaultFolder, VaultUiState> { folder -> VaultUiState.Success(folder) }
-        .catch { e -> emit(VaultUiState.Error(e.message ?: "Failed to load vault")) }
+    private val _currentPath = MutableStateFlow<List<String>>(emptyList())
+    val currentPath: StateFlow<List<String>> = _currentPath.asStateFlow()
+
+    private val refreshes = MutableStateFlow(0)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val uiState: StateFlow<VaultUiState> = refreshes
+        .flatMapLatest {
+            getVaultTreeUseCase()
+                .onEach { root -> _currentPath.update { existingPath(root, it) } }
+                .map<VaultFolder, VaultUiState> { folder -> VaultUiState.Success(folder) }
+                .catch { e -> emit(VaultUiState.Error(e.message ?: "Failed to load vault")) }
+        }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = VaultUiState.Loading
         )
 
-    private val _currentPath = MutableStateFlow<List<String>>(emptyList())
-    val currentPath: StateFlow<List<String>> = _currentPath.asStateFlow()
+    /** Reads the vault again: other screens change its files. */
+    fun refresh() {
+        refreshes.update { it + 1 }
+    }
+
+    /** The part of [path] that is still there: a folder goes away with its last secret. */
+    private fun existingPath(root: VaultFolder, path: List<String>): List<String> {
+        var folder = root
+        return path.takeWhile { name ->
+            val next = folder.subfolders.find { it.name == name }
+            next?.let { folder = it } != null
+        }
+    }
+
+    private val _searchQuery = MutableStateFlow<String?>(null)
+
+    /** Null while the search is closed. Kept here so it is still there after opening a result. */
+    val searchQuery: StateFlow<String?> = _searchQuery.asStateFlow()
+
+    fun search(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun closeSearch() {
+        _searchQuery.value = null
+    }
+
+    /** Opens a folder found by the search, which may be anywhere in the vault. */
+    fun openFolder(relativePath: String) {
+        _currentPath.value = relativePath.split('/')
+        closeSearch()
+    }
 
     fun navigateToFolder(folderName: String) {
         _currentPath.value = _currentPath.value + folderName
@@ -112,18 +157,24 @@ fun VaultScreen(
     val uiState by viewModel.uiState.collectAsState()
     val savedDrafts by viewModel.savedDrafts.collectAsState()
     val currentPath by viewModel.currentPath.collectAsState()
-    var searchQuery by remember { mutableStateOf("") }
-    var isSearching by remember { mutableStateOf(false) }
+    val searchQuery by viewModel.searchQuery.collectAsState()
+
+    LaunchedEffect(Unit) { viewModel.refresh() }
+
+    BackHandler(enabled = searchQuery != null || currentPath.isNotEmpty()) {
+        if (searchQuery != null) viewModel.closeSearch() else viewModel.navigateBack()
+    }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
-                    if (isSearching) {
+                    val query = searchQuery
+                    if (query != null) {
                         OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            placeholder = { Text("Buscar segredos...") },
+                            value = query,
+                            onValueChange = { viewModel.search(it) },
+                            placeholder = { Text("Buscar nome ou caminho...") },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true
                         )
@@ -132,15 +183,21 @@ fun VaultScreen(
                     }
                 },
                 navigationIcon = {
-                    if (currentPath.isNotEmpty()) {
+                    if (currentPath.isNotEmpty() && searchQuery == null) {
                         IconButton(onClick = { viewModel.navigateBack() }) {
                             Icon(Icons.Default.ArrowBack, contentDescription = "Voltar")
                         }
                     }
                 },
                 actions = {
-                    IconButton(onClick = { isSearching = !isSearching }) {
-                        Icon(Icons.Default.Search, contentDescription = "Buscar")
+                    if (searchQuery == null) {
+                        IconButton(onClick = { viewModel.search("") }) {
+                            Icon(Icons.Default.Search, contentDescription = "Buscar")
+                        }
+                    } else {
+                        IconButton(onClick = { viewModel.closeSearch() }) {
+                            Icon(Icons.Default.Close, contentDescription = "Fechar busca")
+                        }
                     }
                     IconButton(onClick = onSyncClick) {
                         Icon(Icons.Default.Sync, contentDescription = "Sincronizar Git")
@@ -174,7 +231,31 @@ fun VaultScreen(
                     )
                 }
 
-                is VaultUiState.Success -> {
+                is VaultUiState.Success -> if (!searchQuery.isNullOrBlank()) {
+                    val query = searchQuery.orEmpty()
+                    val results = remember(state.rootFolder, query) { VaultSearch.search(state.rootFolder, query) }
+                    if (results.folders.isEmpty() && results.secrets.isEmpty()) {
+                        Text(
+                            text = "Nada encontrado para \"${query.trim()}\"",
+                            color = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(24.dp)
+                        )
+                    }
+                    LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        items(results.folders) { folder ->
+                            FolderRow(
+                                folder = folder,
+                                parentPath = folder.relativePath.substringBeforeLast('/', ""),
+                                onClick = { viewModel.openFolder(folder.relativePath) }
+                            )
+                        }
+                        items(results.secrets) { secret ->
+                            SecretRow(secret = secret, onClick = { onSecretClick(secret.relativePath) })
+                        }
+                    }
+                } else {
                     // Navigate to current folder in the tree
                     var activeFolder = state.rootFolder
                     for (segment in currentPath) {
@@ -239,7 +320,7 @@ private fun DraftRow(draft: SavedDraft, onClick: () -> Unit) {
 }
 
 @Composable
-fun FolderRow(folder: VaultFolder, onClick: () -> Unit) {
+fun FolderRow(folder: VaultFolder, onClick: () -> Unit, parentPath: String = "") {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -254,11 +335,20 @@ fun FolderRow(folder: VaultFolder, onClick: () -> Unit) {
             modifier = Modifier.size(24.dp)
         )
         Spacer(modifier = Modifier.width(16.dp))
-        Text(
-            text = folder.name,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface
-        )
+        Column {
+            Text(
+                text = folder.name,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            if (parentPath.isNotEmpty()) {
+                Text(
+                    text = parentPath,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline
+                )
+            }
+        }
     }
 }
 

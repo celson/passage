@@ -52,6 +52,10 @@ class SecretEditorViewModel(
     private val _isReady = MutableStateFlow(false)
     val isReady: StateFlow<Boolean> = _isReady.asStateFlow()
 
+    /** The secret had no password to begin with, such as one that only holds a 2FA code. */
+    var isPasswordOptional: Boolean = false
+        private set
+
     private val _loadError = MutableStateFlow<String?>(null)
     val loadError: StateFlow<String?> = _loadError.asStateFlow()
 
@@ -140,6 +144,7 @@ class SecretEditorViewModel(
                 _pendingDraft.value = PendingDraft(draft.edited, secretChanged = draft.base != loaded)
             }
         }
+        isPasswordOptional = isEditMode && loaded.password.isBlank()
         pristineForm = loaded
         _isReady.value = true
     }
@@ -153,6 +158,7 @@ class SecretEditorViewModel(
         isEditMode = false
         originalPath = null
         draftStored = true
+        isPasswordOptional = draft.base.password.isBlank()
         _pendingDraft.value = PendingDraft(draft.edited, secretMissing = true)
         pristineForm = currentForm()
         _isReady.value = true

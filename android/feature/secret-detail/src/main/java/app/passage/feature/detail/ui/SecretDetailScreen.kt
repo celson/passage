@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -31,6 +32,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -105,11 +107,12 @@ class SecretDetailViewModel(
         )
     }
 
-    fun deleteSecret(relativePath: String, onDeleted: () -> Unit) {
+    fun deleteSecret(relativePath: String, onDeleted: () -> Unit, onFailed: (message: String) -> Unit) {
         viewModelScope.launch {
-            deleteSecretUseCase(relativePath).onSuccess {
-                onDeleted()
-            }
+            deleteSecretUseCase(relativePath).fold(
+                onSuccess = { onDeleted() },
+                onFailure = { onFailed("Não foi possível excluir: ${it.message ?: "erro desconhecido"}") }
+            )
         }
     }
 }
@@ -133,6 +136,31 @@ fun SecretDetailScreen(
     var revealedAttributes by remember { mutableStateOf(emptySet<Int>()) }
     var areNotesVisible by remember { mutableStateOf(false) }
 
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Excluir este segredo?") },
+            text = {
+                Text("${relativePath.removeSuffix(".age")} será excluído deste aparelho e, no próximo Push, do repositório.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDelete = false
+                        viewModel.deleteSecret(
+                            relativePath,
+                            onDeleted = onBackClick,
+                            onFailed = { message -> scope.launch { snackbarHostState.showSnackbar(message) } }
+                        )
+                    }
+                ) { Text("Excluir", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancelar") } }
+        )
+    }
+
     LaunchedEffect(relativePath) {
         viewModel.loadSecret(relativePath)
     }
@@ -151,9 +179,7 @@ fun SecretDetailScreen(
                     IconButton(onClick = { onEditClick(relativePath) }) {
                         Icon(Icons.Default.Edit, contentDescription = "Editar")
                     }
-                    IconButton(onClick = {
-                        viewModel.deleteSecret(relativePath, onDeleted = onBackClick)
-                    }) {
+                    IconButton(onClick = { confirmDelete = true }) {
                         Icon(Icons.Default.Delete, contentDescription = "Excluir")
                     }
                 }

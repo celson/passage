@@ -123,8 +123,10 @@ class SyncViewModel(
         viewModelScope.launch {
             cryptoManager.importIdentities(content, passphrase).fold(
                 onSuccess = { identities ->
-                    identityStore.saveIdentities(identities)
-                    identityCount.value = identities.size
+                    // Added to the ones already here: replacing them could lose the only copy of a key
+                    val all = (identityStore.getIdentities() + identities).distinct()
+                    identityStore.saveIdentities(all)
+                    identityCount.value = all.size
                     _operation.value = SyncUiOperation.Success("${identities.size} chave(s) age importada(s)")
                 },
                 onFailure = { _operation.value = SyncUiOperation.Error(it.ageUserMessage()) }

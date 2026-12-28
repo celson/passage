@@ -15,13 +15,18 @@ import kotlinx.coroutines.withContext
 import org.eclipse.jgit.api.CheckoutCommand
 import org.eclipse.jgit.api.Git
 import org.eclipse.jgit.api.MergeCommand
+import org.eclipse.jgit.api.MergeResult
+import org.eclipse.jgit.api.PullResult
 import org.eclipse.jgit.api.TransportConfigCallback
+import org.eclipse.jgit.api.errors.CheckoutConflictException
 import org.eclipse.jgit.dircache.DirCacheEntry
 import org.eclipse.jgit.lib.BranchTrackingStatus
 import org.eclipse.jgit.lib.Constants
 import org.eclipse.jgit.lib.ObjectId
 import org.eclipse.jgit.lib.ProgressMonitor
 import org.eclipse.jgit.lib.RepositoryState
+import org.eclipse.jgit.merge.ResolveMerger
+import org.eclipse.jgit.revwalk.RevCommit
 import org.eclipse.jgit.transport.SshTransport
 import org.eclipse.jgit.transport.Transport
 import java.io.File
@@ -74,11 +79,24 @@ class GitSyncEngine(private val hostKeyStore: PinnedHostKeyStore) {
                     else -> Unit
                 }
 
-                val pullCmd = git.pull()
-                    .setFastForward(MergeCommand.FastForwardMode.FF)
+                fun pullOnce(): PullResult {
+                    val pullCmd = git.pull()
+                        .setFastForward(MergeCommand.FastForwardMode.FF)
+                    hostKeys = configureAuthentication(pullCmd, auth, RemoteUrls.origin(git.repository.config))
+                    return pullCmd.call()
+                }
 
-                hostKeys = configureAuthentication(pullCmd, auth, RemoteUrls.origin(git.repository.config))
-                val pullResult = pullCmd.call()
+                // Git refuses to update a file that has uncommitted changes. Committing them turns
+                // that into a merge, whose conflicts the user can resolve
+                var pullResult = try {
+                    pullOnce()
+                } catch (e: CheckoutConflictException) {
+                    null
+                }
+                if (pullResult == null || pullResult.isBlockedByLocalChanges()) {
+                    commitChanges(git, "Local changes from Passage Android", DEFAULT_AUTHOR_NAME, DEFAULT_AUTHOR_EMAIL)
+                    pullResult = pullOnce()
+                }
 
                 if (pullResult.isSuccessful) {
                     val mergeResult = pullResult.mergeResult
@@ -124,30 +142,7 @@ class GitSyncEngine(private val hostKeyStore: PinnedHostKeyStore) {
                     if (conflicts.isNotEmpty()) return@withContext SyncResult.HasConflicts(conflicts)
                 }
 
-                // 1. Stage files
-                excludeTemporaryFiles(repo.directory)
-                val addCmd = git.add()
-                if (filesToStage.isNullOrEmpty()) {
-                    addCmd.addFilepattern(".")
-                } else {
-                    filesToStage.forEach { addCmd.addFilepattern(it) }
-                }
-                addCmd.call()
-
-                // Also stage deleted files
-                git.add().setUpdate(true).addFilepattern(".").call()
-
-                // 2. Commit only when there is something to record: a resolved merge always needs
-                // its commit, but a clean tree must not produce an empty "sync" commit
-                val concludesMerge = repo.repositoryState == RepositoryState.MERGING_RESOLVED
-                val commit = if (git.status().call().hasUncommittedChanges() || concludesMerge) {
-                    git.commit()
-                        .setMessage(message)
-                        .setAuthor(authorName, authorEmail)
-                        .call()
-                } else {
-                    null
-                }
+                val commit = commitChanges(git, message, authorName, authorEmail, filesToStage)
 
                 val ahead = BranchTrackingStatus.of(repo, repo.branch)?.aheadCount ?: 0
                 if (commit == null && ahead == 0) {
@@ -157,7 +152,6 @@ class GitSyncEngine(private val hostKeyStore: PinnedHostKeyStore) {
                     )
                 }
 
-                // 3. Push
                 val pushCmd = git.push()
                 hostKeys = configureAuthentication(pushCmd, auth, RemoteUrls.origin(repo.config))
                 val pushResults = pushCmd.call()
@@ -186,6 +180,45 @@ class GitSyncEngine(private val hostKeyStore: PinnedHostKeyStore) {
             SyncResult.Failure(hostKeyFailure(hostKeys) ?: mapException(e))
         }
     }
+
+    /**
+     * Stages and commits everything. Returns null when there is nothing to record: a resolved merge
+     * always needs its commit, but a clean tree must not produce an empty one.
+     */
+    private fun commitChanges(
+        git: Git,
+        message: String,
+        authorName: String,
+        authorEmail: String,
+        filesToStage: List<String>? = null
+    ): RevCommit? {
+        val repo = git.repository
+        excludeTemporaryFiles(repo.directory)
+        val addCmd = git.add()
+        if (filesToStage.isNullOrEmpty()) {
+            addCmd.addFilepattern(".")
+        } else {
+            filesToStage.forEach { addCmd.addFilepattern(it) }
+        }
+        addCmd.call()
+
+        // Also stage deleted files
+        git.add().setUpdate(true).addFilepattern(".").call()
+
+        val concludesMerge = repo.repositoryState == RepositoryState.MERGING_RESOLVED
+        if (!git.status().call().hasUncommittedChanges() && !concludesMerge) return null
+        return git.commit()
+            .setMessage(message)
+            .setAuthor(authorName, authorEmail)
+            .call()
+    }
+
+    private fun PullResult.isBlockedByLocalChanges(): Boolean =
+        mergeResult?.mergeStatus == MergeResult.MergeStatus.CHECKOUT_CONFLICT ||
+            mergeResult?.failingPaths.orEmpty().values.any {
+                it == ResolveMerger.MergeFailureReason.DIRTY_WORKTREE ||
+                    it == ResolveMerger.MergeFailureReason.DIRTY_INDEX
+            }
 
     /**
      * Resolves a binary merge conflict on an encrypted .age secret file.

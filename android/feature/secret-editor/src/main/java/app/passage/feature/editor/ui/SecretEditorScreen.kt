@@ -156,7 +156,8 @@ fun SecretEditorScreen(
                     } else {
                         Button(
                             onClick = { viewModel.save() },
-                            enabled = isReady && name.isNotBlank() && password.isNotBlank(),
+                            enabled = isReady && name.isNotBlank() &&
+                                (password.isNotBlank() || viewModel.isPasswordOptional),
                             modifier = Modifier.padding(end = 8.dp)
                         ) {
                             Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))

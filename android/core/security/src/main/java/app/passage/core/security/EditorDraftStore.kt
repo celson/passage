@@ -10,8 +10,19 @@ interface DraftStore {
     fun save(key: String, draft: ByteArray)
     fun delete(key: String)
 
-    /** Runs [action] right before the vault locks, while drafts can still be written. */
-    fun setBeforeLock(action: (() -> Unit)?)
+    /** Runs [action] right before the vault locks: see [VaultLock.beforeLock]. */
+    fun setBeforeLock(action: (() -> Boolean)?)
+
+    /** See [VaultLock.onLockUnblocked]. */
+    fun onLockUnblocked()
+
+    companion object {
+        /** Key of the draft of an existing secret. */
+        fun editKey(relativePath: String) = "edit:$relativePath"
+
+        /** Key of the draft of a secret being created in [folder]. */
+        fun newKey(folder: String) = "new:$folder"
+    }
 }
 
 /**
@@ -38,9 +49,11 @@ class EditorDraftStore internal constructor(
         fileFor(key).delete()
     }
 
-    override fun setBeforeLock(action: (() -> Unit)?) {
+    override fun setBeforeLock(action: (() -> Boolean)?) {
         vaultLock.beforeLock = action
     }
+
+    override fun onLockUnblocked() = vaultLock.onLockUnblocked()
 
     /** Works while the vault is locked: only the age of the files matters. */
     fun purgeExpired() {

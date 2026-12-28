@@ -71,7 +71,7 @@ class MainActivity : FragmentActivity() {
 
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            vaultLock.lock()
+            vaultLock.onScreenOff()
         }
     }
 
@@ -136,7 +136,7 @@ class MainActivity : FragmentActivity() {
     override fun onStart() {
         super.onStart()
         handler.removeCallbacks(autoLock)
-        if (vaultLock.autoLockTimer.onForeground()) vaultLock.lock()
+        vaultLock.onForeground()
         // Drop the old UI before it can be drawn again
         if (vaultLock.state.value == VaultLock.State.LOCKED) disposeUnlockedUi()
     }

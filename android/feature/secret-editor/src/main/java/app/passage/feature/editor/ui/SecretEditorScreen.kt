@@ -83,6 +83,7 @@ fun SecretEditorScreen(
     val saveState by viewModel.saveState.collectAsState()
     val isReady by viewModel.isReady.collectAsState()
     val loadError by viewModel.loadError.collectAsState()
+    val draftFailed by viewModel.draftFailed.collectAsState()
     val pendingDraft by viewModel.pendingDraft.collectAsState()
     val (entropy, strength) = viewModel.passwordStrength.collectAsState().value
 
@@ -175,6 +176,15 @@ fun SecretEditorScreen(
             loadError?.let { message ->
                 Text(
                     text = message,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            }
+
+            if (draftFailed) {
+                Text(
+                    text = "Não foi possível guardar um rascunho. Salve antes de sair ou apagar a tela, " +
+                        "ou as alterações podem se perder.",
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.padding(vertical = 8.dp)
                 )

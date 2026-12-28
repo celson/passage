@@ -82,13 +82,49 @@ class EditorDraftStoreTest {
 
     @Test
     fun aDraftCanStillBeWrittenRightBeforeLocking() {
-        store.setBeforeLock { store.save("a", draft) }
+        store.setBeforeLock {
+            store.save("a", draft)
+            true
+        }
         vaultLock.lock()
         assertEquals(VaultLock.State.LOCKED, vaultLock.state.value)
 
         store.setBeforeLock(null)
         unlock()
         assertArrayEquals(draft, store.load("a"))
+    }
+
+    @Test
+    fun screenOffLocksAtOnceWhenNothingWouldBeLost() {
+        vaultLock.onScreenOff()
+        assertEquals(VaultLock.State.LOCKED, vaultLock.state.value)
+    }
+
+    @Test
+    fun screenOffWaitsUntilNothingWouldBeLost() {
+        var safe = false
+        store.setBeforeLock { safe }
+        vaultLock.onScreenOff()
+        store.onLockUnblocked()
+        assertEquals(VaultLock.State.UNLOCKED, vaultLock.state.value)
+
+        safe = true
+        store.onLockUnblocked()
+        assertEquals(VaultLock.State.LOCKED, vaultLock.state.value)
+    }
+
+    @Test
+    fun finishingASaveWithTheScreenOnDoesNotLock() {
+        store.onLockUnblocked()
+        assertEquals(VaultLock.State.UNLOCKED, vaultLock.state.value)
+    }
+
+    @Test
+    fun theDeadlineLocksWhileScreenOffWaits() {
+        store.setBeforeLock { false }
+        vaultLock.onScreenOff()
+        vaultLock.lock()
+        assertEquals(VaultLock.State.LOCKED, vaultLock.state.value)
     }
 
     @Test

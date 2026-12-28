@@ -63,6 +63,10 @@ class SecretEditorViewModel(
     private var draftKey = ""
     private var draftStored = false
 
+    /** True while the latest edits could not be stored: locking the vault would lose them. */
+    private val _draftFailed = MutableStateFlow(false)
+    val draftFailed: StateFlow<Boolean> = _draftFailed.asStateFlow()
+
     /** True once the edits were saved or discarded: nothing is left to keep. */
     private var finished = false
 
@@ -76,7 +80,10 @@ class SecretEditorViewModel(
 
     init {
         // The vault may lock before the pause in typing that stores the draft
-        drafts.setBeforeLock(::storeDraft)
+        drafts.setBeforeLock {
+            // Locking now would interrupt a save that the user already asked for
+            storeDraft() && _saveState.value !is EditorSaveState.Saving
+        }
         viewModelScope.launch {
             // Covers the app being killed, which gives no warning
             @OptIn(FlowPreview::class)
@@ -93,20 +100,28 @@ class SecretEditorViewModel(
 
     private fun currentForm() = EditorForm(name.value, password.value, attributes.value, notes.value)
 
-    /** Always on the main thread, so a late write cannot bring back a draft that was deleted. */
-    private fun storeDraft() {
-        val base = pristineForm ?: return
-        if (finished || _pendingDraft.value != null) return
+    /**
+     * Returns false if there are edits that could not be stored. Always on the main thread, so a
+     * late write cannot bring back a draft that was deleted.
+     */
+    private fun storeDraft(): Boolean {
+        val base = pristineForm ?: return true
+        if (finished || _pendingDraft.value != null) return true
 
         val edited = currentForm()
         if (edited != base) {
-            // Fails when the vault is already locked; the draft was stored right before that
-            runCatching { drafts.save(draftKey, EditorDraft(base, edited).encode()) }
-                .onSuccess { draftStored = true }
-        } else if (draftStored) {
+            // Also fails when the vault is already locked; the draft was stored right before that
+            val saved = runCatching { drafts.save(draftKey, EditorDraft(base, edited).encode()) }.isSuccess
+            if (saved) draftStored = true
+            _draftFailed.value = !saved
+            return saved
+        }
+        if (draftStored) {
             drafts.delete(draftKey)
             draftStored = false
         }
+        _draftFailed.value = false
+        return true
     }
 
     /** Opens the form for editing, offering the draft of an earlier visit if there is one. */
@@ -157,7 +172,7 @@ class SecretEditorViewModel(
         if (!existingSecretPath.isNullOrEmpty()) {
             isEditMode = true
             originalPath = existingSecretPath
-            draftKey = "edit:$existingSecretPath"
+            draftKey = DraftStore.editKey(existingSecretPath)
             name.value = SecretPath.nameOf(existingSecretPath)
             folder = SecretPath.folderOf(existingSecretPath)
 
@@ -180,7 +195,7 @@ class SecretEditorViewModel(
         } else {
             isEditMode = false
             folder = folderPath
-            draftKey = "new:$folderPath"
+            draftKey = DraftStore.newKey(folderPath)
             // Pre-add common attribute
             attributes.value = listOf("login" to "")
             onFormLoaded(currentForm())
@@ -252,6 +267,8 @@ class SecretEditorViewModel(
                     )
                 }
             )
+            // The screen may have gone off in the meantime
+            drafts.onLockUnblocked()
         }
     }
 

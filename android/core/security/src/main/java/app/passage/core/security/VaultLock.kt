@@ -54,11 +54,15 @@ class VaultLock internal constructor(private val keysDir: File) {
     val autoLockTimer = AutoLockTimer(AUTO_LOCK_DELAY_MS) { SystemClock.elapsedRealtime() }
 
     /**
-     * Last chance to encrypt something before [lock] wipes the key, such as unsaved edits. Must be
-     * quick: it runs inside [lock], which goes ahead even if this fails.
+     * Last chance to encrypt something before the key is wiped, such as unsaved edits. Must be
+     * quick. Returns false when locking now would lose something: [lock] goes ahead all the same,
+     * [onScreenOff] waits.
      */
     @Volatile
-    var beforeLock: (() -> Unit)? = null
+    var beforeLock: (() -> Boolean)? = null
+
+    /** The screen went off, but [beforeLock] asked to wait. */
+    private var screenOffPending = false
 
     /** False until the first successful [unlock], which creates the data key. */
     val isInitialized: Boolean
@@ -106,7 +110,37 @@ class VaultLock internal constructor(private val keysDir: File) {
 
     @Synchronized
     fun lock() {
-        if (dataKey != null) runCatching { beforeLock?.invoke() }
+        prepareToLock()
+        wipeKey()
+    }
+
+    /**
+     * Locks at once, unless that would lose something: then it waits for [onLockUnblocked], or for
+     * the background deadline at the latest.
+     */
+    @Synchronized
+    fun onScreenOff() {
+        if (prepareToLock()) wipeKey() else screenOffPending = true
+    }
+
+    /** What made [beforeLock] ask to wait is over. */
+    @Synchronized
+    fun onLockUnblocked() {
+        if (screenOffPending) onScreenOff()
+    }
+
+    /** The app is visible again: locks if the deadline has passed, else drops a pending lock. */
+    @Synchronized
+    fun onForeground() {
+        if (autoLockTimer.onForeground()) lock()
+        screenOffPending = false
+    }
+
+    private fun prepareToLock(): Boolean =
+        dataKey == null || runCatching { beforeLock?.invoke() ?: true }.getOrDefault(false)
+
+    private fun wipeKey() {
+        screenOffPending = false
         dataKey?.fill(0)
         dataKey = null
         _state.value = State.LOCKED

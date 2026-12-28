@@ -69,6 +69,7 @@ val appModule = module {
             private val identityStore = get<IdentityStore>()
             private val recipientTrust = get<RecipientTrustStore>()
             private val gitSyncEngine = get<GitSyncEngine>()
+            private val drafts = get<DraftStore>()
 
             override fun getVaultTree(): Flow<VaultFolder> = flow {
                 val rootItem = walker.buildTree(repoDir)
@@ -145,7 +146,8 @@ val appModule = module {
 
             override suspend fun deleteSecret(relativePath: String): Result<Unit> = runCatching {
                 Files.deleteIfExists(VaultPaths.resolveEntry(repoDir, relativePath).toPath())
-                Unit
+                // The draft holds the password too
+                drafts.delete(DraftStore.editKey(relativePath))
             }
 
             override suspend fun searchSecrets(query: String): List<SecretItem> {

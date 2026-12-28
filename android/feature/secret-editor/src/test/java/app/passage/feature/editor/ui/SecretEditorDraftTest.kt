@@ -28,12 +28,18 @@ class SecretEditorDraftTest {
 
     private class FakeDrafts : DraftStore {
         val stored = mutableMapOf<String, ByteArray>()
-        var onLock: (() -> Unit)? = null
+        var onLock: (() -> Boolean)? = null
+        var full = false
+        var unblocked = 0
 
         override fun load(key: String) = stored[key]
-        override fun save(key: String, draft: ByteArray) { stored[key] = draft }
+        override fun save(key: String, draft: ByteArray) {
+            check(!full) { "disk full" }
+            stored[key] = draft
+        }
         override fun delete(key: String) { stored.remove(key) }
-        override fun setBeforeLock(action: (() -> Unit)?) { onLock = action }
+        override fun setBeforeLock(action: (() -> Boolean)?) { onLock = action }
+        override fun onLockUnblocked() { unblocked++ }
     }
 
     private class FakeRepository : SecretRepository {
@@ -154,6 +160,34 @@ class SecretEditorDraftTest {
         viewModel.save()
         settle()
         assertEquals(1, drafts.stored.size)
+    }
+
+    @Test
+    fun lockingWaitsForASaveInProgress() {
+        val viewModel = open()
+        viewModel.onPasswordChanged("nova")
+        viewModel.save()
+        assertFalse(drafts.onLock!!.invoke())
+        assertEquals(0, drafts.unblocked)
+
+        settle()
+        assertEquals(1, drafts.unblocked)
+        assertTrue(drafts.onLock!!.invoke())
+        assertTrue(drafts.stored.isEmpty())
+    }
+
+    @Test
+    fun aDraftThatCannotBeStoredIsReportedAndDelaysTheLock() {
+        val viewModel = open()
+        drafts.full = true
+        viewModel.onPasswordChanged("nova")
+        settle()
+        assertTrue(viewModel.draftFailed.value)
+        assertFalse(drafts.onLock!!.invoke())
+
+        drafts.full = false
+        assertTrue(drafts.onLock!!.invoke())
+        assertFalse(viewModel.draftFailed.value)
     }
 
     @Test

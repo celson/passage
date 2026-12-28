@@ -7,7 +7,7 @@ edition = "2021"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
-age = { version = "0.10", features = ["armor", "ssh"] }
+age = { version = "0.13", features = ["armor", "ssh"] }
 uniffi = { version = "0.28", features = ["cli"] }
 thiserror = "1.0"
 zeroize = { version = "1.8", features = ["derive"] }

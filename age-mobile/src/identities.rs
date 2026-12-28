@@ -11,7 +11,7 @@ pub struct AgeKeyPair {
 /// Generates a new random X25519 age keypair.
 pub fn generate_keypair_internal() -> AgeKeyPair {
     let key = age::x25519::Identity::generate();
-    let secret = key.to_string().expose_secret().clone();
+    let secret = key.to_string().expose_secret().to_string();
     let public = key.to_public().to_string();
 
     AgeKeyPair {

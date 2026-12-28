@@ -78,6 +78,7 @@ fun SyncScreen(
     val sshPublicKey by viewModel.sshPublicKey.collectAsState()
     val remoteUrl by viewModel.remoteUrl.collectAsState()
     val identityCount by viewModel.identityCount.collectAsState()
+    val isHttpsRemote by viewModel.isHttpsRemote.collectAsState()
     val hostKeyPrompt by viewModel.hostKeyPrompt.collectAsState()
     val pendingRecipients by viewModel.pendingRecipients.collectAsState()
 
@@ -426,6 +427,14 @@ fun SyncScreen(
                 }
             }
 
+            if (viewModel.isCloned && isHttpsRemote) {
+                Spacer(modifier = Modifier.height(20.dp))
+                HttpsCredentialsCard(
+                    enabled = !operation.isBusy,
+                    onSave = { username, token -> viewModel.updateHttpsCredentials(username, token) }
+                )
+            }
+
             if (pendingRecipients.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(20.dp))
                 PendingRecipientsCard(
@@ -502,6 +511,59 @@ fun SyncScreen(
             }
 
             Spacer(modifier = Modifier.height(32.dp))
+        }
+    }
+}
+
+@Composable
+private fun HttpsCredentialsCard(enabled: Boolean, onSave: (username: String, token: String) -> Unit) {
+    var username by remember { mutableStateOf("") }
+    var token by remember { mutableStateOf("") }
+
+    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = "Token de acesso HTTPS",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "O token fica guardado com criptografia. Versões anteriores o deixavam na URL do " +
+                    "repositório, e ele pode ter ido parar em mensagens de commit: se é o seu caso, " +
+                    "gere um novo, salve-o aqui e revogue o antigo.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.outline
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = username,
+                onValueChange = { username = it },
+                label = { Text("Usuário (opcional com token)") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = token,
+                onValueChange = { token = it },
+                label = { Text("Novo token") },
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            FilledTonalButton(
+                onClick = {
+                    onSave(username, token)
+                    username = ""
+                    token = ""
+                },
+                enabled = enabled && token.isNotBlank()
+            ) {
+                Text("Salvar token")
+            }
         }
     }
 }

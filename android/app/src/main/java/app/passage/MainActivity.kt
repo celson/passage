@@ -36,9 +36,11 @@ import app.passage.core.security.BiometricResult
 import app.passage.core.security.EditorDraftStore
 import app.passage.core.security.VaultKeyInvalidatedException
 import app.passage.core.security.VaultLock
+import app.passage.feature.sync.ui.RemoteCredentials
 import app.passage.navigation.AppNavHost
 import app.passage.ui.LockScreen
 import kotlinx.coroutines.launch
+import org.koin.android.ext.android.inject
 
 /**
  * Owns the ViewModels of one unlocked session. Survives rotation like any ViewModel, and is
@@ -62,6 +64,7 @@ class MainActivity : FragmentActivity() {
 
     private val vaultLock by lazy { VaultLock.getInstance(this) }
     private val biometricAuth by lazy { BiometricAuthManager(this) }
+    private val remoteCredentials: RemoteCredentials by inject()
     private val session: UnlockedSession by viewModels()
 
     private val handler = Handler(Looper.getMainLooper())
@@ -102,7 +105,10 @@ class MainActivity : FragmentActivity() {
         // stopped, which is exactly when the vault locks itself
         lifecycleScope.launch {
             vaultLock.state.collect { state ->
-                if (state == VaultLock.State.LOCKED) {
+                if (state == VaultLock.State.UNLOCKED) {
+                    // Tried again on the next unlock, and before any sync, if it fails
+                    launch { runCatching { remoteCredentials.migrate() } }
+                } else {
                     session.end()
                     if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) disposeUnlockedUi()
                 }

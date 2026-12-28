@@ -19,6 +19,7 @@ import app.passage.core.git.tree.VaultItem
 import app.passage.core.security.BiometricAuthManager
 import app.passage.core.security.DraftStore
 import app.passage.core.security.EditorDraftStore
+import app.passage.core.security.HttpsCredentialStore
 import app.passage.core.security.IdentityStore
 import app.passage.core.security.SecureClipboardManager
 import app.passage.core.security.SshKeyStore
@@ -29,6 +30,7 @@ import app.passage.crypto.GopassAttribute
 import app.passage.crypto.GopassSecret
 import app.passage.feature.detail.ui.SecretDetailViewModel
 import app.passage.feature.editor.ui.SecretEditorViewModel
+import app.passage.feature.sync.ui.RemoteCredentials
 import app.passage.feature.sync.ui.SyncViewModel
 import app.passage.feature.vault.ui.VaultViewModel
 import kotlinx.coroutines.flow.Flow
@@ -52,6 +54,10 @@ val appModule = module {
     single {
         val context = get<android.content.Context>()
         SshKeyStore(context, get(), legacyPlainFile = File(context.filesDir, "ssh/id_ed25519"))
+    }
+    single {
+        val context = get<android.content.Context>()
+        RemoteCredentials(HttpsCredentialStore(VaultLock.keysDir(context), get()), File(context.filesDir, "vault"))
     }
     single { SecureClipboardManager(get()) }
     single { BiometricAuthManager(get()) }
@@ -184,6 +190,7 @@ val appModule = module {
             cryptoManager = get(),
             identityStore = get(),
             sshKeyStore = get(),
+            remoteCredentials = get(),
             hostKeyStore = get(),
             treeWalker = get(),
             recipientTrust = get(),

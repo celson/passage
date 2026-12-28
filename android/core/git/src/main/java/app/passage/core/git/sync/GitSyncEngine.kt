@@ -22,10 +22,8 @@ import org.eclipse.jgit.lib.Constants
 import org.eclipse.jgit.lib.ObjectId
 import org.eclipse.jgit.lib.ProgressMonitor
 import org.eclipse.jgit.lib.RepositoryState
-import org.eclipse.jgit.transport.CredentialsProvider
 import org.eclipse.jgit.transport.SshTransport
 import org.eclipse.jgit.transport.Transport
-import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider
 import java.io.File
 
 class GitSyncEngine(private val hostKeyStore: PinnedHostKeyStore) {
@@ -45,12 +43,15 @@ class GitSyncEngine(private val hostKeyStore: PinnedHostKeyStore) {
                 throw GitException.OperationFailed("Destination directory is not empty: ${destinationDir.absolutePath}")
             }
 
+            // It would end up unencrypted in .git/config
+            require(RemoteUrls.split(remoteUrl).credentials == null) { "Credentials must not be part of the URL" }
+
             val cloneCommand = Git.cloneRepository()
                 .setURI(remoteUrl)
                 .setDirectory(destinationDir)
                 .setProgressMonitor(createProgressMonitor(onProgress))
 
-            hostKeys = configureAuthentication(cloneCommand, auth)
+            hostKeys = configureAuthentication(cloneCommand, auth, remoteUrl)
             val git = cloneCommand.call()
             git.close()
         }.recoverCatching { error -> throw hostKeyFailure(hostKeys) ?: error }
@@ -76,7 +77,7 @@ class GitSyncEngine(private val hostKeyStore: PinnedHostKeyStore) {
                 val pullCmd = git.pull()
                     .setFastForward(MergeCommand.FastForwardMode.FF)
 
-                hostKeys = configureAuthentication(pullCmd, auth)
+                hostKeys = configureAuthentication(pullCmd, auth, RemoteUrls.origin(git.repository.config))
                 val pullResult = pullCmd.call()
 
                 if (pullResult.isSuccessful) {
@@ -158,7 +159,7 @@ class GitSyncEngine(private val hostKeyStore: PinnedHostKeyStore) {
 
                 // 3. Push
                 val pushCmd = git.push()
-                hostKeys = configureAuthentication(pushCmd, auth)
+                hostKeys = configureAuthentication(pushCmd, auth, RemoteUrls.origin(repo.config))
                 val pushResults = pushCmd.call()
 
                 val pushSuccess = pushResults.all { result ->
@@ -343,7 +344,8 @@ class GitSyncEngine(private val hostKeyStore: PinnedHostKeyStore) {
     // Returns the host key check used by SSH connections, which records the key it refused.
     private fun <C : org.eclipse.jgit.api.TransportCommand<C, *>> configureAuthentication(
         command: C,
-        auth: GitAuth
+        auth: GitAuth,
+        remoteUrl: String?
     ): PinningHostKeyRepository? {
         fun useSshKey(privateKeyContent: String, passphrase: String?): PinningHostKeyRepository {
             val hostKeys = PinningHostKeyRepository(hostKeyStore)
@@ -366,9 +368,7 @@ class GitSyncEngine(private val hostKeyStore: PinnedHostKeyStore) {
             is GitAuth.SshKeyFile -> useSshKey(auth.keyFile.readText(Charsets.UTF_8), auth.passphrase)
 
             is GitAuth.HttpToken -> {
-                val credentialsProvider: CredentialsProvider =
-                    UsernamePasswordCredentialsProvider(auth.username, auth.token)
-                command.setCredentialsProvider(credentialsProvider)
+                remoteUrl?.let { command.setCredentialsProvider(RemoteCredentialsProvider(it, auth)) }
                 null
             }
 

@@ -12,6 +12,7 @@ import app.passage.core.git.ssh.HostKeyInfo
 import app.passage.core.git.ssh.PinnedHostKeyStore
 import app.passage.core.git.ssh.SshKeyManager
 import app.passage.core.git.sync.GitSyncEngine
+import app.passage.core.git.sync.RemoteUrls
 import app.passage.core.git.tree.GopassTreeWalker
 import app.passage.core.git.tree.RecipientTrustStore
 import app.passage.core.git.tree.RecipientsChange
@@ -20,6 +21,7 @@ import app.passage.core.security.SecureClipboardManager
 import app.passage.core.security.SshKeyStore
 import app.passage.crypto.AgeCryptoManager
 import app.passage.crypto.ageUserMessage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -51,6 +53,7 @@ class SyncViewModel(
     private val cryptoManager: AgeCryptoManager,
     private val identityStore: IdentityStore,
     private val sshKeyStore: SshKeyStore,
+    private val remoteCredentials: RemoteCredentials,
     private val hostKeyStore: PinnedHostKeyStore,
     private val treeWalker: GopassTreeWalker,
     private val recipientTrust: RecipientTrustStore,
@@ -67,6 +70,9 @@ class SyncViewModel(
 
     private val _repoStatus = MutableStateFlow<GitRepoStatus?>(null)
     val repoStatus: StateFlow<GitRepoStatus?> = _repoStatus.asStateFlow()
+
+    private val _isHttpsRemote = MutableStateFlow(false)
+    val isHttpsRemote: StateFlow<Boolean> = _isHttpsRemote.asStateFlow()
 
     private val _hostKeyPrompt = MutableStateFlow<HostKeyPrompt?>(null)
     val hostKeyPrompt: StateFlow<HostKeyPrompt?> = _hostKeyPrompt.asStateFlow()
@@ -139,6 +145,7 @@ class SyncViewModel(
 
     private suspend fun loadStatus() {
         gitSyncEngine.getStatus(vaultDir).onSuccess { _repoStatus.value = it }
+        runCatching { remoteCredentials.isHttpsRemote() }.onSuccess { _isHttpsRemote.value = it }
     }
 
     fun cloneVault(url: String, onSuccess: () -> Unit) {
@@ -154,10 +161,12 @@ class SyncViewModel(
 
         viewModelScope.launch {
             _operation.value = SyncUiOperation.Cloning("Iniciando clone...", 0f)
-            val auth = getAuth()
+            // The token goes to encrypted storage: git would write the URL as it is in its files
+            val remote = RemoteUrls.split(trimmedUrl)
+            val auth = authOrReport { remoteCredentials.replace(remote.credentials) } ?: return@launch
 
             gitSyncEngine.clone(
-                remoteUrl = trimmedUrl,
+                remoteUrl = remote.url,
                 destinationDir = vaultDir,
                 auth = auth,
                 onProgress = { task, percent ->
@@ -165,12 +174,15 @@ class SyncViewModel(
                 }
             ).fold(
                 onSuccess = {
+                    // It may hold the token
+                    remoteUrl.value = ""
                     _operation.value = SyncUiOperation.Success("Repositório clonado com sucesso!")
                     refreshStatus()
                     refreshPendingRecipients()
                     onSuccess()
                 },
                 onFailure = { error ->
+                    remoteCredentials.replace(null)
                     if (!askAboutHostKey(error) { cloneVault(url, onSuccess) }) {
                         _operation.value = SyncUiOperation.Error(error.message ?: "Erro ao clonar repositório")
                     }
@@ -183,7 +195,8 @@ class SyncViewModel(
         if (!isCloned || _operation.value.isBusy) return
         viewModelScope.launch {
             _operation.value = SyncUiOperation.Pulling
-            val result = gitSyncEngine.pull(vaultDir, getAuth())
+            val auth = authOrReport() ?: return@launch
+            val result = gitSyncEngine.pull(vaultDir, auth)
             handleSyncResult(result) { pull() }
         }
     }
@@ -192,10 +205,11 @@ class SyncViewModel(
         if (!isCloned || _operation.value.isBusy) return
         viewModelScope.launch {
             _operation.value = SyncUiOperation.Pushing
+            val auth = authOrReport() ?: return@launch
             val result = gitSyncEngine.commitAndPush(
                 repoDir = vaultDir,
                 message = "Sync from Passage Android",
-                auth = getAuth()
+                auth = auth
             )
             handleSyncResult(result) { push() }
         }
@@ -299,7 +313,34 @@ class SyncViewModel(
         refreshPendingRecipients()
     }
 
-    private fun getAuth(): GitAuth {
+    /** Replaces the credentials of the HTTPS remote, for instance after revoking the old token. */
+    fun updateHttpsCredentials(username: String, token: String) {
+        if (token.isBlank() || _operation.value.isBusy) return
+        viewModelScope.launch {
+            // Git hosts ignore the username that comes with a token, but it cannot be empty
+            val credentials = GitAuth.HttpToken(username.trim().ifEmpty { "git" }, token.trim())
+            authOrReport {
+                // First, or the old token would still be in the clone and replace the new one
+                remoteCredentials.migrate()
+                remoteCredentials.replace(credentials)
+            } ?: return@launch
+            _operation.value = SyncUiOperation.Success("Token atualizado e guardado com criptografia")
+        }
+    }
+
+    /** Runs [prepare] and returns the credentials to use; reports the error and returns null if either fails. */
+    private suspend fun authOrReport(prepare: suspend () -> Unit = {}): GitAuth? = try {
+        prepare()
+        getAuth()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        _operation.value = SyncUiOperation.Error("Não foi possível acessar as credenciais guardadas: ${e.message}")
+        null
+    }
+
+    private suspend fun getAuth(): GitAuth {
+        remoteCredentials.load()?.let { return it }
         val pem = cachedKeyPair?.privateKeyPem ?: sshKeyStore.load().orEmpty()
         return if (pem.isNotEmpty()) {
             GitAuth.SshKey(privateKeyContent = pem)

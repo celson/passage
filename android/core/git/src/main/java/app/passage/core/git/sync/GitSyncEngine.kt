@@ -8,14 +8,18 @@ import app.passage.core.git.model.SyncResult
 import app.passage.core.git.ssh.CustomSshSessionFactory
 import app.passage.core.git.ssh.PinnedHostKeyStore
 import app.passage.core.git.ssh.PinningHostKeyRepository
+import app.passage.core.git.tree.VaultFiles
+import app.passage.core.git.tree.VaultPaths
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.eclipse.jgit.api.CheckoutCommand
 import org.eclipse.jgit.api.Git
 import org.eclipse.jgit.api.MergeCommand
 import org.eclipse.jgit.api.TransportConfigCallback
+import org.eclipse.jgit.dircache.DirCacheEntry
 import org.eclipse.jgit.lib.BranchTrackingStatus
 import org.eclipse.jgit.lib.Constants
+import org.eclipse.jgit.lib.ObjectId
 import org.eclipse.jgit.lib.ProgressMonitor
 import org.eclipse.jgit.lib.RepositoryState
 import org.eclipse.jgit.transport.CredentialsProvider
@@ -120,6 +124,7 @@ class GitSyncEngine(private val hostKeyStore: PinnedHostKeyStore) {
                 }
 
                 // 1. Stage files
+                excludeTemporaryFiles(repo.directory)
                 val addCmd = git.add()
                 if (filesToStage.isNullOrEmpty()) {
                     addCmd.addFilepattern(".")
@@ -192,41 +197,9 @@ class GitSyncEngine(private val hostKeyStore: PinnedHostKeyStore) {
         runCatching {
             Git.open(repoDir).use { git ->
                 when (strategy) {
-                    ConflictStrategy.THEIRS -> {
-                        git.checkout()
-                            .setStage(CheckoutCommand.Stage.THEIRS)
-                            .addPath(relativePath)
-                            .call()
-                        git.add().addFilepattern(relativePath).call()
-                    }
-
-                    ConflictStrategy.OURS -> {
-                        git.checkout()
-                            .setStage(CheckoutCommand.Stage.OURS)
-                            .addPath(relativePath)
-                            .call()
-                        git.add().addFilepattern(relativePath).call()
-                    }
-
-                    ConflictStrategy.KEEP_BOTH -> {
-                        // 1. Extract ours to temporary conflict file
-                        val conflictFile = File(
-                            repoDir,
-                            relativePath.removeSuffix(".age") + ".conflict.age"
-                        )
-                        val originalFile = File(repoDir, relativePath)
-                        originalFile.copyTo(conflictFile, overwrite = true)
-
-                        // 2. Checkout theirs for the primary file
-                        git.checkout()
-                            .setStage(CheckoutCommand.Stage.THEIRS)
-                            .addPath(relativePath)
-                            .call()
-
-                        // 3. Stage both files
-                        git.add().addFilepattern(relativePath).call()
-                        git.add().addFilepattern(conflictFile.relativeTo(repoDir).path).call()
-                    }
+                    ConflictStrategy.THEIRS -> takeSide(git, relativePath, CheckoutCommand.Stage.THEIRS)
+                    ConflictStrategy.OURS -> takeSide(git, relativePath, CheckoutCommand.Stage.OURS)
+                    ConflictStrategy.KEEP_BOTH -> keepBoth(git, repoDir, relativePath)
                 }
 
                 // Last conflict resolved: record the merge, otherwise the repository stays in
@@ -261,12 +234,95 @@ class GitSyncEngine(private val hostKeyStore: PinnedHostKeyStore) {
                     isClean = status.isClean,
                     hasUncommittedChanges = status.hasUncommittedChanges(),
                     uncommittedFiles = uncommitted.distinct(),
+                    conflictedFiles = status.conflicting.sorted(),
                     aheadCount = ahead,
                     behindCount = behind,
                     currentBranch = branch
                 )
             }
         }
+    }
+
+    /** Repository paths with an unresolved merge conflict; empty when [repoDir] is not a clone. */
+    suspend fun conflictedPaths(repoDir: File): Set<String> = withContext(Dispatchers.IO) {
+        if (!File(repoDir, Constants.DOT_GIT).exists()) return@withContext emptySet()
+        Git.open(repoDir).use { git ->
+            val cache = git.repository.readDirCache()
+            (0 until cache.entryCount).map(cache::getEntry)
+                .filter { it.stage != DirCacheEntry.STAGE_0 }
+                .mapTo(mutableSetOf()) { it.pathString }
+        }
+    }
+
+    /** Blobs of a conflicted file by index stage; a side that deleted the file has no stage. */
+    private fun conflictStages(git: Git, relativePath: String): Map<Int, ObjectId> {
+        val cache = git.repository.readDirCache()
+        val stages = (0 until cache.entryCount).map(cache::getEntry)
+            .filter { it.pathString == relativePath && it.stage != DirCacheEntry.STAGE_0 }
+            .associate { it.stage to it.objectId }
+        check(stages.isNotEmpty()) { "Não há conflito pendente em $relativePath" }
+        return stages
+    }
+
+    /** Resolves the conflict with one side's version, which may be the deletion of the file. */
+    private fun takeSide(git: Git, relativePath: String, side: CheckoutCommand.Stage) {
+        val stage = if (side == CheckoutCommand.Stage.OURS) DirCacheEntry.STAGE_2 else DirCacheEntry.STAGE_3
+        if (stage in conflictStages(git, relativePath)) {
+            git.checkout().setStage(side).addPath(relativePath).call()
+            git.add().addFilepattern(relativePath).call()
+        } else {
+            // Checking out a missing stage does nothing and would silently keep the other side
+            git.rm().addFilepattern(relativePath).call()
+        }
+    }
+
+    /**
+     * Keeps the remote version as the secret and the local one as a `.conflict.age` copy. Both
+     * come from the index: the working tree file may hold `<<<<<<<` markers, since git treats a
+     * small age file without NUL bytes as text.
+     */
+    private fun keepBoth(git: Git, repoDir: File, relativePath: String) {
+        require(relativePath.endsWith(".age")) { "\"Manter Ambos\" só se aplica a arquivos .age" }
+        val repo = git.repository
+        val stages = conflictStages(git, relativePath)
+        val ours = stages[DirCacheEntry.STAGE_2]?.let { repo.open(it).bytes }
+        val hasTheirs = DirCacheEntry.STAGE_3 in stages
+
+        val added = mutableListOf(relativePath)
+        if (hasTheirs) {
+            // Save the local version before the checkout replaces the file; if it was deleted
+            // locally there is nothing else to keep
+            if (ours != null) added += writeConflictCopy(repoDir, relativePath, ours)
+            git.checkout()
+                .setStage(CheckoutCommand.Stage.THEIRS)
+                .addPath(relativePath)
+                .call()
+        } else if (ours != null) {
+            // Deleted remotely: the local version is the only one left
+            VaultFiles.writeAtomically(VaultPaths.resolve(repoDir, relativePath), ours, replace = true)
+        }
+        added.forEach { git.add().addFilepattern(it).call() }
+    }
+
+    /** Writes [content] to the first free `.conflict.age` name and returns its repository path. */
+    private fun writeConflictCopy(repoDir: File, relativePath: String, content: ByteArray): String {
+        val base = relativePath.removeSuffix(".age")
+        val path = generateSequence(1) { it + 1 }
+            .map { if (it == 1) "$base.conflict.age" else "$base.conflict-$it.age" }
+            .first { !File(repoDir, it).exists() }
+        VaultFiles.writeAtomically(VaultPaths.resolve(repoDir, path), content, replace = false)
+        return path
+    }
+
+    /** A write interrupted by a killed process leaves its temporary file behind: never commit it. */
+    private fun excludeTemporaryFiles(gitDir: File) {
+        val exclude = File(gitDir, "info/exclude")
+        val pattern = "${VaultFiles.TEMP_PREFIX}*${VaultFiles.TEMP_SUFFIX}"
+        val current = if (exclude.isFile) exclude.readText() else ""
+        if (current.lineSequence().any { it == pattern }) return
+        exclude.parentFile?.mkdirs()
+        val separator = if (current.isEmpty() || current.endsWith("\n")) "" else "\n"
+        exclude.appendText("$separator$pattern\n")
     }
 
     private fun concludeMerge(git: Git, authorName: String, authorEmail: String) {

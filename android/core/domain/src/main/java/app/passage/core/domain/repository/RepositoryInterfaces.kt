@@ -12,10 +12,15 @@ import kotlinx.coroutines.flow.Flow
 interface SecretRepository {
     fun getVaultTree(): Flow<VaultFolder>
     suspend fun getSecretDetail(relativePath: String): Result<SecretDetail>
+    /**
+     * Writes [secret] to [relativePath]. A null [originalPath] creates a new secret and never
+     * overwrites one; otherwise the secret at [originalPath] is edited, and moved if the paths differ.
+     */
     suspend fun saveSecret(
         relativePath: String,
         secret: SecretDetail,
-        recipientsOverride: List<String>? = null
+        recipientsOverride: List<String>? = null,
+        originalPath: String? = null
     ): Result<Unit>
     suspend fun deleteSecret(relativePath: String): Result<Unit>
     suspend fun searchSecrets(query: String): List<SecretItem>

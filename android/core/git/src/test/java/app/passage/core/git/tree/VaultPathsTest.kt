@@ -67,4 +67,26 @@ class VaultPathsTest {
         Files.createSymbolicLink(File(vault, "alias").toPath(), real.toPath())
         assertEquals(File(vault.canonicalFile, "real/s.age"), VaultPaths.resolve(vault, "alias/s.age"))
     }
+
+    @Test
+    fun entryOfASymlinkIsTheLinkAndNotItsTarget() {
+        val vault = vault()
+        val real = File(vault, "real.age").also { it.writeText("secret") }
+        Files.createSymbolicLink(File(vault, "alias.age").toPath(), real.toPath())
+
+        val entry = VaultPaths.resolveEntry(vault, "alias.age")
+        Files.delete(entry.toPath())
+
+        assertEquals("secret", real.readText())
+        assertEquals(listOf("real.age"), vault.list()!!.filter { it.endsWith(".age") })
+    }
+
+    @Test
+    fun entryStillRejectsPathsOutsideTheVault() {
+        val vault = vault()
+        Files.createSymbolicLink(File(vault, "link").toPath(), tmp.newFolder("outside").toPath())
+        for (path in listOf("", ".", "..", "a/..", "../x.age", ".git", ".git/config", "link/secret.age")) {
+            assertThrows(path, SecurityException::class.java) { VaultPaths.resolveEntry(vault, path) }
+        }
+    }
 }

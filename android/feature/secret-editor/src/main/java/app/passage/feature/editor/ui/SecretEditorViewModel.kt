@@ -5,12 +5,14 @@ import androidx.lifecycle.viewModelScope
 import app.passage.core.domain.model.SecretDetail
 import app.passage.core.domain.usecase.GetSecretDetailUseCase
 import app.passage.core.domain.usecase.SaveSecretUseCase
+import app.passage.core.security.VaultLock
 import app.passage.feature.editor.generator.PasswordConfig
 import app.passage.feature.editor.generator.PasswordGenerator
 import app.passage.feature.editor.generator.PasswordStrength
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 sealed class EditorSaveState {
@@ -22,7 +24,8 @@ sealed class EditorSaveState {
 
 class SecretEditorViewModel(
     private val saveSecretUseCase: SaveSecretUseCase,
-    private val getSecretDetailUseCase: GetSecretDetailUseCase
+    private val getSecretDetailUseCase: GetSecretDetailUseCase,
+    private val vaultLock: VaultLock
 ) : ViewModel() {
 
     var folder: String = ""
@@ -31,10 +34,30 @@ class SecretEditorViewModel(
     var isEditMode: Boolean = false
         private set
 
+    private var initialized = false
+    private var originalPath: String? = null
+
+    /** False until the form may be saved: an existing secret has to be loaded first. */
+    private val _isReady = MutableStateFlow(false)
+    val isReady: StateFlow<Boolean> = _isReady.asStateFlow()
+
+    private val _loadError = MutableStateFlow<String?>(null)
+    val loadError: StateFlow<String?> = _loadError.asStateFlow()
+
     val name = MutableStateFlow("")
     val password = MutableStateFlow("")
     val attributes = MutableStateFlow<List<Pair<String, String>>>(emptyList())
     val notes = MutableStateFlow("")
+
+    private data class Form(
+        val name: String,
+        val password: String,
+        val attributes: List<Pair<String, String>>,
+        val notes: String
+    )
+
+    /** The form as it was opened; null until it is ready. */
+    private val pristineForm = MutableStateFlow<Form?>(null)
 
     private val _saveState = MutableStateFlow<EditorSaveState>(EditorSaveState.Idle)
     val saveState: StateFlow<EditorSaveState> = _saveState.asStateFlow()
@@ -44,27 +67,54 @@ class SecretEditorViewModel(
     )
     val passwordStrength: StateFlow<Pair<Double, PasswordStrength>> = _passwordStrength.asStateFlow()
 
+    init {
+        viewModelScope.launch {
+            val form = combine(name, password, attributes, notes, ::Form)
+            combine(form, pristineForm, _saveState) { current, pristine, state ->
+                pristine != null && current != pristine && state !is EditorSaveState.Success
+            }.collect { vaultLock.hasUnsavedEdits = it }
+        }
+    }
+
+    override fun onCleared() {
+        vaultLock.hasUnsavedEdits = false
+    }
+
     fun initialize(folderPath: String, existingSecretPath: String?) {
+        // The screen calls this again after rotation; reloading would discard the edits
+        if (initialized) return
+        initialized = true
+
         if (!existingSecretPath.isNullOrEmpty()) {
             isEditMode = true
-            val cleanPath = existingSecretPath.removeSuffix(".age")
-            val segments = cleanPath.split("/")
-            name.value = segments.last()
-            folder = segments.dropLast(1).joinToString("/")
+            originalPath = existingSecretPath
+            name.value = SecretPath.nameOf(existingSecretPath)
+            folder = SecretPath.folderOf(existingSecretPath)
 
             viewModelScope.launch {
-                getSecretDetailUseCase(existingSecretPath).onSuccess { secret ->
-                    password.value = secret.password
-                    _passwordStrength.value = PasswordGenerator.calculateStrength(secret.password)
-                    attributes.value = secret.attributes.map { it.key to it.value }
-                    notes.value = secret.notes
-                }
+                getSecretDetailUseCase(existingSecretPath).fold(
+                    onSuccess = { secret ->
+                        password.value = secret.password
+                        _passwordStrength.value = PasswordGenerator.calculateStrength(secret.password)
+                        attributes.value = secret.attributes
+                        notes.value = secret.notes
+                        pristineForm.value =
+                            Form(SecretPath.nameOf(existingSecretPath), secret.password, secret.attributes, secret.notes)
+                        _isReady.value = true
+                    },
+                    onFailure = { error ->
+                        _loadError.value = "Não foi possível abrir o segredo: " +
+                            (error.message ?: "falha ao descriptografar")
+                    }
+                )
             }
         } else {
             isEditMode = false
             folder = folderPath
             // Pre-add common attribute
             attributes.value = listOf("login" to "")
+            pristineForm.value = Form(name.value, password.value, attributes.value, notes.value)
+            _isReady.value = true
         }
     }
 
@@ -98,37 +148,33 @@ class SecretEditorViewModel(
         }
     }
 
-    fun save(onSuccess: (savedPath: String) -> Unit) {
-        val cleanName = name.value.trim().removeSuffix(".age")
-        SecretNameValidator.validate(cleanName)?.let { message ->
-            _saveState.value = EditorSaveState.Error(message)
-            return
-        }
+    /** The screen leaves when [saveState] becomes Success, so a rotation while saving is harmless. */
+    fun save() {
+        // Saving an unloaded form would replace the secret with blank fields
+        val state = _saveState.value
+        if (!_isReady.value || state is EditorSaveState.Saving || state is EditorSaveState.Success) return
 
-        val relativePath = if (folder.isNotEmpty()) "$folder/$cleanName.age" else "$cleanName.age"
-
-        val attrMap = mutableMapOf<String, String>()
-        for ((k, v) in attributes.value) {
-            val trimmedKey = k.trim()
-            if (trimmedKey.isNotEmpty()) {
-                attrMap[trimmedKey] = v.trim()
+        val relativePath = SecretPath.target(folder, name.value, originalPath)
+        if (relativePath != originalPath) {
+            SecretNameValidator.validate(SecretPath.cleanName(name.value))?.let { message ->
+                _saveState.value = EditorSaveState.Error(message)
+                return
             }
         }
 
         val secretDetail = SecretDetail(
-            name = cleanName,
+            name = SecretPath.nameOf(relativePath),
             relativePath = relativePath,
             password = password.value,
-            attributes = attrMap,
-            notes = notes.value.trim()
+            attributes = attributes.value,
+            notes = notes.value
         )
 
+        _saveState.value = EditorSaveState.Saving
         viewModelScope.launch {
-            _saveState.value = EditorSaveState.Saving
-            saveSecretUseCase(relativePath, secretDetail).fold(
+            saveSecretUseCase(relativePath, secretDetail, originalPath = originalPath).fold(
                 onSuccess = {
                     _saveState.value = EditorSaveState.Success(relativePath)
-                    onSuccess(relativePath)
                 },
                 onFailure = { error ->
                     _saveState.value = EditorSaveState.Error(

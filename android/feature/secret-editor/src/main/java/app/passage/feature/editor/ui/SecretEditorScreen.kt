@@ -80,6 +80,8 @@ fun SecretEditorScreen(
     val attributes by viewModel.attributes.collectAsState()
     val notes by viewModel.notes.collectAsState()
     val saveState by viewModel.saveState.collectAsState()
+    val isReady by viewModel.isReady.collectAsState()
+    val loadError by viewModel.loadError.collectAsState()
     val (entropy, strength) = viewModel.passwordStrength.collectAsState().value
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -93,8 +95,10 @@ fun SecretEditorScreen(
     }
 
     LaunchedEffect(saveState) {
-        if (saveState is EditorSaveState.Error) {
-            snackbarHostState.showSnackbar((saveState as EditorSaveState.Error).message)
+        when (val state = saveState) {
+            is EditorSaveState.Success -> onSavedSuccess(state.savedPath)
+            is EditorSaveState.Error -> snackbarHostState.showSnackbar(state.message)
+            else -> {}
         }
     }
 
@@ -117,8 +121,8 @@ fun SecretEditorScreen(
                         )
                     } else {
                         Button(
-                            onClick = { viewModel.save(onSavedSuccess) },
-                            enabled = name.isNotBlank() && password.isNotBlank(),
+                            onClick = { viewModel.save() },
+                            enabled = isReady && name.isNotBlank() && password.isNotBlank(),
                             modifier = Modifier.padding(end = 8.dp)
                         ) {
                             Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -137,6 +141,14 @@ fun SecretEditorScreen(
                 .padding(horizontal = 16.dp)
                 .verticalScroll(rememberScrollState())
         ) {
+            loadError?.let { message ->
+                Text(
+                    text = message,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            }
+
             // Folder path indicator
             if (viewModel.folder.isNotEmpty()) {
                 Surface(

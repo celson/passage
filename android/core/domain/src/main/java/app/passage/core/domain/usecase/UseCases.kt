@@ -25,9 +25,10 @@ class SaveSecretUseCase(
     suspend operator fun invoke(
         relativePath: String,
         secret: SecretDetail,
-        recipientsOverride: List<String>? = null
+        recipientsOverride: List<String>? = null,
+        originalPath: String? = null
     ): Result<Unit> {
-        return secretRepository.saveSecret(relativePath, secret, recipientsOverride)
+        return secretRepository.saveSecret(relativePath, secret, recipientsOverride, originalPath)
     }
 }
 

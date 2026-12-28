@@ -54,6 +54,9 @@ class PassageAutofillService : AutofillService() {
 
         serviceScope.launch {
             try {
+                // The auto-lock timer does not run in deep sleep: apply the deadline before using the vault
+                VaultLock.getInstance(applicationContext).lockIfExpired()
+
                 val db = PassageDatabase.getInstance(applicationContext)
                 val matches = AutofillMatcher.filter(
                     entries = db.secretDao().getAll(),
@@ -80,18 +83,21 @@ class PassageAutofillService : AutofillService() {
                     val encryptedBytes = secretFile.readBytes()
                     val gopassSecret = cryptoManager.decryptSecret(encryptedBytes, identities).getOrNull() ?: continue
 
+                    fun attribute(key: String): String? =
+                        gopassSecret.attributes.firstOrNull { it.key == key }?.value
+
                     val presentation = RemoteViews(packageName, R.layout.autofill_inline_suggestion).apply {
                         setTextViewText(R.id.autofill_title, match.name)
-                        val subtitle = gopassSecret.attributes["login"] ?: gopassSecret.attributes["email"] ?: "Passage"
+                        val subtitle = attribute("login") ?: attribute("email") ?: "Passage"
                         setTextViewText(R.id.autofill_subtitle, subtitle)
                     }
 
                     val datasetBuilder = Dataset.Builder(presentation)
 
                     parsedForm.usernameField?.let { userFieldId ->
-                        val username = gopassSecret.attributes["login"]
-                            ?: gopassSecret.attributes["email"]
-                            ?: gopassSecret.attributes["username"]
+                        val username = attribute("login")
+                            ?: attribute("email")
+                            ?: attribute("username")
                             ?: ""
                         if (username.isNotEmpty()) {
                             datasetBuilder.setValue(userFieldId, AutofillValue.forText(username))

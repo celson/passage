@@ -33,8 +33,10 @@ import app.passage.feature.editor.ui.SecretEditorViewModel
 import app.passage.feature.sync.ui.RemoteCredentials
 import app.passage.feature.sync.ui.SyncViewModel
 import app.passage.feature.vault.ui.VaultViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import org.koin.core.module.dsl.viewModel
 import org.koin.dsl.module
 import java.io.File
@@ -80,7 +82,7 @@ val appModule = module {
             override fun getVaultTree(): Flow<VaultFolder> = flow {
                 val rootItem = walker.buildTree(repoDir)
                 emit(mapToVaultFolder(rootItem))
-            }
+            }.flowOn(Dispatchers.IO)
 
             override suspend fun getSecretDetail(relativePath: String): Result<SecretDetail> = runCatching {
                 val file = VaultPaths.resolve(repoDir, relativePath)

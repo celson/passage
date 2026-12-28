@@ -35,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -48,13 +49,17 @@ import app.passage.core.domain.model.VaultFolder
 import app.passage.core.domain.usecase.GetVaultTreeUseCase
 import app.passage.core.security.DraftStore
 import app.passage.core.security.SavedDraft
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 sealed class VaultUiState {
@@ -75,17 +80,38 @@ class VaultViewModel(
         draftStore.refresh()
     }
 
-    val uiState: StateFlow<VaultUiState> = getVaultTreeUseCase()
-        .map<VaultFolder, VaultUiState> { folder -> VaultUiState.Success(folder) }
-        .catch { e -> emit(VaultUiState.Error(e.message ?: "Failed to load vault")) }
+    private val _currentPath = MutableStateFlow<List<String>>(emptyList())
+    val currentPath: StateFlow<List<String>> = _currentPath.asStateFlow()
+
+    private val refreshes = MutableStateFlow(0)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val uiState: StateFlow<VaultUiState> = refreshes
+        .flatMapLatest {
+            getVaultTreeUseCase()
+                .onEach { root -> _currentPath.update { existingPath(root, it) } }
+                .map<VaultFolder, VaultUiState> { folder -> VaultUiState.Success(folder) }
+                .catch { e -> emit(VaultUiState.Error(e.message ?: "Failed to load vault")) }
+        }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = VaultUiState.Loading
         )
 
-    private val _currentPath = MutableStateFlow<List<String>>(emptyList())
-    val currentPath: StateFlow<List<String>> = _currentPath.asStateFlow()
+    /** Reads the vault again: other screens change its files. */
+    fun refresh() {
+        refreshes.update { it + 1 }
+    }
+
+    /** The part of [path] that is still there: a folder goes away with its last secret. */
+    private fun existingPath(root: VaultFolder, path: List<String>): List<String> {
+        var folder = root
+        return path.takeWhile { name ->
+            val next = folder.subfolders.find { it.name == name }
+            next?.let { folder = it } != null
+        }
+    }
 
     private val _searchQuery = MutableStateFlow<String?>(null)
 
@@ -133,7 +159,11 @@ fun VaultScreen(
     val currentPath by viewModel.currentPath.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
 
-    BackHandler(enabled = searchQuery != null) { viewModel.closeSearch() }
+    LaunchedEffect(Unit) { viewModel.refresh() }
+
+    BackHandler(enabled = searchQuery != null || currentPath.isNotEmpty()) {
+        if (searchQuery != null) viewModel.closeSearch() else viewModel.navigateBack()
+    }
 
     Scaffold(
         topBar = {

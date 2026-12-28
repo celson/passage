@@ -29,8 +29,12 @@ pub fn encrypt_internal(
         parsed_recipients.push(parse_recipient(r)?);
     }
 
-    let encryptor =
-        age::Encryptor::with_recipients(parsed_recipients).ok_or(AgeError::NoRecipients)?;
+    let encryptor = age::Encryptor::with_recipients(
+        parsed_recipients.iter().map(|r| r.as_ref() as &dyn age::Recipient),
+    )
+    .map_err(|e| AgeError::EncryptionFailed {
+        reason: e.to_string(),
+    })?;
 
     let mut output = Vec::new();
 
@@ -144,43 +148,33 @@ fn decrypt_from_reader<R: Read>(
         reason: e.to_string(),
     })?;
 
-    match decryptor {
-        age::Decryptor::Recipients(d) => {
-            if identities.is_empty() {
-                return Err(AgeError::NoIdentities);
-            }
-
-            let mut parsed: Vec<ParsedIdentity> = Vec::with_capacity(identities.len());
-            for id_str in identities {
-                parsed.push(parse_identity(id_str, passphrase)?);
-            }
-
-            let id_refs: Vec<&dyn age::Identity> =
-                parsed.iter().map(|p| p.as_identity()).collect();
-
-            let decrypt_reader = d
-                .decrypt(id_refs.into_iter())
-                .map_err(|e| AgeError::DecryptionFailed {
-                    reason: e.to_string(),
-                })?;
-
-            read_limited(decrypt_reader, MAX_DECRYPT_BYTES)
-        }
-        age::Decryptor::Passphrase(d) => {
-            let pass = passphrase.ok_or(AgeError::PassphraseRequired)?;
-            // Build the Box<str> straight from the borrowed &str: no intermediate String is
-            // left behind, and SecretString wipes its own copy on drop.
-            let secret_pass = SecretString::new(pass.into());
-
-            let decrypt_reader = d
-                .decrypt(&secret_pass, None)
-                .map_err(|e| AgeError::DecryptionFailed {
-                    reason: e.to_string(),
-                })?;
-
-            read_limited(decrypt_reader, MAX_DECRYPT_BYTES)
-        }
+    if decryptor.is_scrypt() {
+        let pass = passphrase.ok_or(AgeError::PassphraseRequired)?;
+        // SecretString makes its own copy of the borrowed &str and wipes it on drop
+        let identity = age::scrypt::Identity::new(SecretString::from(pass));
+        return read_decrypted(decryptor, std::iter::once(&identity as &dyn age::Identity));
     }
+
+    if identities.is_empty() {
+        return Err(AgeError::NoIdentities);
+    }
+    let mut parsed: Vec<ParsedIdentity> = Vec::with_capacity(identities.len());
+    for id_str in identities {
+        parsed.push(parse_identity(id_str, passphrase)?);
+    }
+    read_decrypted(decryptor, parsed.iter().map(|p| p.as_identity()))
+}
+
+fn read_decrypted<'a, R: Read>(
+    decryptor: age::Decryptor<R>,
+    identities: impl Iterator<Item = &'a dyn age::Identity>,
+) -> Result<Vec<u8>, AgeError> {
+    let reader = decryptor
+        .decrypt(identities)
+        .map_err(|e| AgeError::DecryptionFailed {
+            reason: e.to_string(),
+        })?;
+    read_limited(reader, MAX_DECRYPT_BYTES)
 }
 
 #[cfg(test)]

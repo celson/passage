@@ -1,3 +1,7 @@
+// The age crate marks X25519 and SSH keys as deprecated in favour of post-quantum ones, which existing
+// gopass stores do not use
+#![allow(deprecated)]
+
 pub mod engine;
 pub mod error;
 pub mod gopass;
@@ -201,7 +205,7 @@ mod tests {
         let key = generate_keypair();
         let content = format!("# created: 2026-01-01\n# public key: {}\n{}\n", key.public_recipient, key.secret_identity);
 
-        let passphrase = age::secrecy::SecretString::new("correct horse".to_string().into());
+        let passphrase = age::secrecy::SecretString::from("correct horse");
         let encryptor = age::Encryptor::with_user_passphrase(passphrase);
         let mut file = Vec::new();
         let mut writer = encryptor.wrap_output(&mut file).expect("wrap_output failed");

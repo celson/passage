@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -82,6 +83,7 @@ fun SecretEditorScreen(
     val saveState by viewModel.saveState.collectAsState()
     val isReady by viewModel.isReady.collectAsState()
     val loadError by viewModel.loadError.collectAsState()
+    val pendingDraft by viewModel.pendingDraft.collectAsState()
     val (entropy, strength) = viewModel.passwordStrength.collectAsState().value
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -102,13 +104,42 @@ fun SecretEditorScreen(
         }
     }
 
+    pendingDraft?.let { draft ->
+        AlertDialog(
+            // Only an explicit choice may drop the draft
+            onDismissRequest = {},
+            title = { Text("Restaurar rascunho?") },
+            text = {
+                Text(
+                    "Há alterações que não foram salvas." +
+                        if (draft.secretChanged) {
+                            " O segredo mudou desde então: ao restaurar e salvar, você substitui a versão atual."
+                        } else {
+                            ""
+                        }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.restoreDraft() }) { Text("Restaurar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.discardDraft() }) { Text("Descartar") }
+            }
+        )
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text(if (viewModel.isEditMode) "Editar Segredo" else "Novo Segredo") },
                 navigationIcon = {
-                    IconButton(onClick = onCloseClick) {
+                    IconButton(
+                        onClick = {
+                            viewModel.discardEdits()
+                            onCloseClick()
+                        }
+                    ) {
                         Icon(Icons.Default.Close, contentDescription = "Cancelar")
                     }
                 },

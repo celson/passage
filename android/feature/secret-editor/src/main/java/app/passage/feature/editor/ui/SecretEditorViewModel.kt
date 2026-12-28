@@ -5,14 +5,16 @@ import androidx.lifecycle.viewModelScope
 import app.passage.core.domain.model.SecretDetail
 import app.passage.core.domain.usecase.GetSecretDetailUseCase
 import app.passage.core.domain.usecase.SaveSecretUseCase
-import app.passage.core.security.VaultLock
+import app.passage.core.security.DraftStore
 import app.passage.feature.editor.generator.PasswordConfig
 import app.passage.feature.editor.generator.PasswordGenerator
 import app.passage.feature.editor.generator.PasswordStrength
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
 
 sealed class EditorSaveState {
@@ -22,10 +24,13 @@ sealed class EditorSaveState {
     data class Error(val message: String) : EditorSaveState()
 }
 
+/** Edits left by an earlier visit, waiting for the user to restore or discard them. */
+data class PendingDraft(val edited: EditorForm, val secretChanged: Boolean)
+
 class SecretEditorViewModel(
     private val saveSecretUseCase: SaveSecretUseCase,
     private val getSecretDetailUseCase: GetSecretDetailUseCase,
-    private val vaultLock: VaultLock
+    private val drafts: DraftStore
 ) : ViewModel() {
 
     var folder: String = ""
@@ -49,15 +54,17 @@ class SecretEditorViewModel(
     val attributes = MutableStateFlow<List<Pair<String, String>>>(emptyList())
     val notes = MutableStateFlow("")
 
-    private data class Form(
-        val name: String,
-        val password: String,
-        val attributes: List<Pair<String, String>>,
-        val notes: String
-    )
-
     /** The form as it was opened; null until it is ready. */
-    private val pristineForm = MutableStateFlow<Form?>(null)
+    private var pristineForm: EditorForm? = null
+
+    private val _pendingDraft = MutableStateFlow<PendingDraft?>(null)
+    val pendingDraft: StateFlow<PendingDraft?> = _pendingDraft.asStateFlow()
+
+    private var draftKey = ""
+    private var draftStored = false
+
+    /** True once the edits were saved or discarded: nothing is left to keep. */
+    private var finished = false
 
     private val _saveState = MutableStateFlow<EditorSaveState>(EditorSaveState.Idle)
     val saveState: StateFlow<EditorSaveState> = _saveState.asStateFlow()
@@ -68,16 +75,78 @@ class SecretEditorViewModel(
     val passwordStrength: StateFlow<Pair<Double, PasswordStrength>> = _passwordStrength.asStateFlow()
 
     init {
+        // The vault may lock before the pause in typing that stores the draft
+        drafts.setBeforeLock(::storeDraft)
         viewModelScope.launch {
-            val form = combine(name, password, attributes, notes, ::Form)
-            combine(form, pristineForm, _saveState) { current, pristine, state ->
-                pristine != null && current != pristine && state !is EditorSaveState.Success
-            }.collect { vaultLock.hasUnsavedEdits = it }
+            // Covers the app being killed, which gives no warning
+            @OptIn(FlowPreview::class)
+            combine(name, password, attributes, notes, ::EditorForm)
+                .debounce(DRAFT_DELAY_MS)
+                .collect { storeDraft() }
         }
     }
 
     override fun onCleared() {
-        vaultLock.hasUnsavedEdits = false
+        drafts.setBeforeLock(null)
+        storeDraft()
+    }
+
+    private fun currentForm() = EditorForm(name.value, password.value, attributes.value, notes.value)
+
+    /** Always on the main thread, so a late write cannot bring back a draft that was deleted. */
+    private fun storeDraft() {
+        val base = pristineForm ?: return
+        if (finished || _pendingDraft.value != null) return
+
+        val edited = currentForm()
+        if (edited != base) {
+            // Fails when the vault is already locked; the draft was stored right before that
+            runCatching { drafts.save(draftKey, EditorDraft(base, edited).encode()) }
+                .onSuccess { draftStored = true }
+        } else if (draftStored) {
+            drafts.delete(draftKey)
+            draftStored = false
+        }
+    }
+
+    /** Opens the form for editing, offering the draft of an earlier visit if there is one. */
+    private fun onFormLoaded(loaded: EditorForm) {
+        val draft = drafts.load(draftKey)?.let(EditorDraft::decode)
+        if (draft != null) {
+            draftStored = true
+            // Equal when the app was closed right after saving
+            if (draft.edited != loaded) {
+                _pendingDraft.value = PendingDraft(draft.edited, secretChanged = draft.base != loaded)
+            }
+        }
+        pristineForm = loaded
+        _isReady.value = true
+    }
+
+    fun restoreDraft() {
+        val draft = _pendingDraft.value ?: return
+        name.value = draft.edited.name
+        onPasswordChanged(draft.edited.password)
+        attributes.value = draft.edited.attributes
+        notes.value = draft.edited.notes
+        _pendingDraft.value = null
+    }
+
+    fun discardDraft() {
+        drafts.delete(draftKey)
+        draftStored = false
+        _pendingDraft.value = null
+    }
+
+    /** The user closed the editor without saving. */
+    fun discardEdits() {
+        // A form that never opened has no edits, but may have a draft that was not offered yet
+        if (_isReady.value) finish()
+    }
+
+    private fun finish() {
+        finished = true
+        drafts.delete(draftKey)
     }
 
     fun initialize(folderPath: String, existingSecretPath: String?) {
@@ -88,6 +157,7 @@ class SecretEditorViewModel(
         if (!existingSecretPath.isNullOrEmpty()) {
             isEditMode = true
             originalPath = existingSecretPath
+            draftKey = "edit:$existingSecretPath"
             name.value = SecretPath.nameOf(existingSecretPath)
             folder = SecretPath.folderOf(existingSecretPath)
 
@@ -98,9 +168,8 @@ class SecretEditorViewModel(
                         _passwordStrength.value = PasswordGenerator.calculateStrength(secret.password)
                         attributes.value = secret.attributes
                         notes.value = secret.notes
-                        pristineForm.value =
-                            Form(SecretPath.nameOf(existingSecretPath), secret.password, secret.attributes, secret.notes)
-                        _isReady.value = true
+                        // The name can be edited while the secret loads, so it is not read from the form
+                        onFormLoaded(currentForm().copy(name = SecretPath.nameOf(existingSecretPath)))
                     },
                     onFailure = { error ->
                         _loadError.value = "Não foi possível abrir o segredo: " +
@@ -111,10 +180,10 @@ class SecretEditorViewModel(
         } else {
             isEditMode = false
             folder = folderPath
+            draftKey = "new:$folderPath"
             // Pre-add common attribute
             attributes.value = listOf("login" to "")
-            pristineForm.value = Form(name.value, password.value, attributes.value, notes.value)
-            _isReady.value = true
+            onFormLoaded(currentForm())
         }
     }
 
@@ -174,6 +243,7 @@ class SecretEditorViewModel(
         viewModelScope.launch {
             saveSecretUseCase(relativePath, secretDetail, originalPath = originalPath).fold(
                 onSuccess = {
+                    finish()
                     _saveState.value = EditorSaveState.Success(relativePath)
                 },
                 onFailure = { error ->
@@ -183,5 +253,9 @@ class SecretEditorViewModel(
                 }
             )
         }
+    }
+
+    private companion object {
+        const val DRAFT_DELAY_MS = 500L
     }
 }

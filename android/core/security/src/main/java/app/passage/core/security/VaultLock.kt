@@ -53,9 +53,12 @@ class VaultLock internal constructor(private val keysDir: File) {
      */
     val autoLockTimer = AutoLockTimer(AUTO_LOCK_DELAY_MS) { SystemClock.elapsedRealtime() }
 
-    /** Set by the editor while its form holds changes that locking would discard. */
+    /**
+     * Last chance to encrypt something before [lock] wipes the key, such as unsaved edits. Must be
+     * quick: it runs inside [lock], which goes ahead even if this fails.
+     */
     @Volatile
-    var hasUnsavedEdits = false
+    var beforeLock: (() -> Unit)? = null
 
     /** False until the first successful [unlock], which creates the data key. */
     val isInitialized: Boolean
@@ -103,6 +106,7 @@ class VaultLock internal constructor(private val keysDir: File) {
 
     @Synchronized
     fun lock() {
+        if (dataKey != null) runCatching { beforeLock?.invoke() }
         dataKey?.fill(0)
         dataKey = null
         _state.value = State.LOCKED
@@ -111,14 +115,6 @@ class VaultLock internal constructor(private val keysDir: File) {
     /** Locks if the app stayed in the background past the auto-lock deadline. */
     fun lockIfExpired() {
         if (autoLockTimer.isExpired()) lock()
-    }
-
-    /**
-     * Locks at once, unless an editor has unsaved changes: a display timeout must not discard them,
-     * so the background deadline applies instead.
-     */
-    fun onScreenOff() {
-        if (!hasUnsavedEdits) lock()
     }
 
     /** Encrypts [plaintext] with the data key. Output layout: IV followed by the GCM ciphertext. */

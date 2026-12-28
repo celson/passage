@@ -17,6 +17,8 @@ import app.passage.core.git.tree.VaultFiles
 import app.passage.core.git.tree.VaultPaths
 import app.passage.core.git.tree.VaultItem
 import app.passage.core.security.BiometricAuthManager
+import app.passage.core.security.DraftStore
+import app.passage.core.security.EditorDraftStore
 import app.passage.core.security.IdentityStore
 import app.passage.core.security.SecureClipboardManager
 import app.passage.core.security.SshKeyStore
@@ -46,6 +48,7 @@ val appModule = module {
     single { GopassTreeWalker() }
     single { VaultLock.getInstance(get()) }
     single { IdentityStore(get(), get()) }
+    single<DraftStore> { EditorDraftStore(VaultLock.keysDir(get()), get()) }
     single {
         val context = get<android.content.Context>()
         SshKeyStore(context, get(), legacyPlainFile = File(context.filesDir, "ssh/id_ed25519"))

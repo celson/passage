@@ -33,6 +33,7 @@ import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.withResumed
 import app.passage.core.security.BiometricAuthManager
 import app.passage.core.security.BiometricResult
+import app.passage.core.security.EditorDraftStore
 import app.passage.core.security.VaultKeyInvalidatedException
 import app.passage.core.security.VaultLock
 import app.passage.navigation.AppNavHost
@@ -70,7 +71,7 @@ class MainActivity : FragmentActivity() {
 
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            vaultLock.onScreenOff()
+            vaultLock.lock()
         }
     }
 
@@ -82,6 +83,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        EditorDraftStore(VaultLock.keysDir(this), vaultLock).purgeExpired()
 
         // Protect against screenshots, screen recordings and task switcher preview leaks
         window.setFlags(

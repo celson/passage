@@ -53,9 +53,16 @@ class VaultLock internal constructor(private val keysDir: File) {
      */
     val autoLockTimer = AutoLockTimer(AUTO_LOCK_DELAY_MS) { SystemClock.elapsedRealtime() }
 
-    /** Set by the editor while its form holds changes that locking would discard. */
+    /**
+     * Last chance to encrypt something before the key is wiped, such as unsaved edits. Must be
+     * quick. Returns false when locking now would lose something: [lock] goes ahead all the same,
+     * [onScreenOff] waits.
+     */
     @Volatile
-    var hasUnsavedEdits = false
+    var beforeLock: (() -> Boolean)? = null
+
+    /** The screen went off, but [beforeLock] asked to wait. */
+    private var screenOffPending = false
 
     /** False until the first successful [unlock], which creates the data key. */
     val isInitialized: Boolean
@@ -103,6 +110,37 @@ class VaultLock internal constructor(private val keysDir: File) {
 
     @Synchronized
     fun lock() {
+        prepareToLock()
+        wipeKey()
+    }
+
+    /**
+     * Locks at once, unless that would lose something: then it waits for [onLockUnblocked], or for
+     * the background deadline at the latest.
+     */
+    @Synchronized
+    fun onScreenOff() {
+        if (prepareToLock()) wipeKey() else screenOffPending = true
+    }
+
+    /** What made [beforeLock] ask to wait is over. */
+    @Synchronized
+    fun onLockUnblocked() {
+        if (screenOffPending) onScreenOff()
+    }
+
+    /** The app is visible again: locks if the deadline has passed, else drops a pending lock. */
+    @Synchronized
+    fun onForeground() {
+        if (autoLockTimer.onForeground()) lock()
+        screenOffPending = false
+    }
+
+    private fun prepareToLock(): Boolean =
+        dataKey == null || runCatching { beforeLock?.invoke() ?: true }.getOrDefault(false)
+
+    private fun wipeKey() {
+        screenOffPending = false
         dataKey?.fill(0)
         dataKey = null
         _state.value = State.LOCKED
@@ -111,14 +149,6 @@ class VaultLock internal constructor(private val keysDir: File) {
     /** Locks if the app stayed in the background past the auto-lock deadline. */
     fun lockIfExpired() {
         if (autoLockTimer.isExpired()) lock()
-    }
-
-    /**
-     * Locks at once, unless an editor has unsaved changes: a display timeout must not discard them,
-     * so the background deadline applies instead.
-     */
-    fun onScreenOff() {
-        if (!hasUnsavedEdits) lock()
     }
 
     /** Encrypts [plaintext] with the data key. Output layout: IV followed by the GCM ciphertext. */

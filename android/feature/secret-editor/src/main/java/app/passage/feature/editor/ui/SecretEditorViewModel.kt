@@ -5,12 +5,14 @@ import androidx.lifecycle.viewModelScope
 import app.passage.core.domain.model.SecretDetail
 import app.passage.core.domain.usecase.GetSecretDetailUseCase
 import app.passage.core.domain.usecase.SaveSecretUseCase
+import app.passage.core.security.VaultLock
 import app.passage.feature.editor.generator.PasswordConfig
 import app.passage.feature.editor.generator.PasswordGenerator
 import app.passage.feature.editor.generator.PasswordStrength
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 sealed class EditorSaveState {
@@ -22,7 +24,8 @@ sealed class EditorSaveState {
 
 class SecretEditorViewModel(
     private val saveSecretUseCase: SaveSecretUseCase,
-    private val getSecretDetailUseCase: GetSecretDetailUseCase
+    private val getSecretDetailUseCase: GetSecretDetailUseCase,
+    private val vaultLock: VaultLock
 ) : ViewModel() {
 
     var folder: String = ""
@@ -46,6 +49,16 @@ class SecretEditorViewModel(
     val attributes = MutableStateFlow<List<Pair<String, String>>>(emptyList())
     val notes = MutableStateFlow("")
 
+    private data class Form(
+        val name: String,
+        val password: String,
+        val attributes: List<Pair<String, String>>,
+        val notes: String
+    )
+
+    /** The form as it was opened; null until it is ready. */
+    private val pristineForm = MutableStateFlow<Form?>(null)
+
     private val _saveState = MutableStateFlow<EditorSaveState>(EditorSaveState.Idle)
     val saveState: StateFlow<EditorSaveState> = _saveState.asStateFlow()
 
@@ -53,6 +66,19 @@ class SecretEditorViewModel(
         0.0 to PasswordStrength.VERY_WEAK
     )
     val passwordStrength: StateFlow<Pair<Double, PasswordStrength>> = _passwordStrength.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            val form = combine(name, password, attributes, notes, ::Form)
+            combine(form, pristineForm, _saveState) { current, pristine, state ->
+                pristine != null && current != pristine && state !is EditorSaveState.Success
+            }.collect { vaultLock.hasUnsavedEdits = it }
+        }
+    }
+
+    override fun onCleared() {
+        vaultLock.hasUnsavedEdits = false
+    }
 
     fun initialize(folderPath: String, existingSecretPath: String?) {
         // The screen calls this again after rotation; reloading would discard the edits
@@ -72,6 +98,8 @@ class SecretEditorViewModel(
                         _passwordStrength.value = PasswordGenerator.calculateStrength(secret.password)
                         attributes.value = secret.attributes
                         notes.value = secret.notes
+                        pristineForm.value =
+                            Form(SecretPath.nameOf(existingSecretPath), secret.password, secret.attributes, secret.notes)
                         _isReady.value = true
                     },
                     onFailure = { error ->
@@ -85,6 +113,7 @@ class SecretEditorViewModel(
             folder = folderPath
             // Pre-add common attribute
             attributes.value = listOf("login" to "")
+            pristineForm.value = Form(name.value, password.value, attributes.value, notes.value)
             _isReady.value = true
         }
     }

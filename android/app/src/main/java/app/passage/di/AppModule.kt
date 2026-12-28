@@ -170,7 +170,7 @@ val appModule = module {
     // ViewModels
     viewModel { VaultViewModel(get()) }
     viewModel { SecretDetailViewModel(get(), get(), get()) }
-    viewModel { SecretEditorViewModel(get(), get()) }
+    viewModel { SecretEditorViewModel(get(), get(), get()) }
     viewModel {
         val context = get<android.content.Context>()
         SyncViewModel(

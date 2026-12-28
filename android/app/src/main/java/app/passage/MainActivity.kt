@@ -70,7 +70,7 @@ class MainActivity : FragmentActivity() {
 
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            vaultLock.lock()
+            vaultLock.onScreenOff()
         }
     }
 

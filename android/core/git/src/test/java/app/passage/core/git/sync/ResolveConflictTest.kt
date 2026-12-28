@@ -178,6 +178,18 @@ class ResolveConflictTest {
     }
 
     @Test
+    fun statusListsAConflictUntilItIsResolved() {
+        conflict(local = ours, remote = theirs)
+        assertEquals(listOf("web/a.age"), conflictedFiles())
+
+        resolve(ConflictStrategy.OURS)
+
+        assertEquals(emptyList<String>(), conflictedFiles())
+    }
+
+    private fun conflictedFiles() = runBlocking { engine.getStatus(repoDir).getOrThrow().conflictedFiles }
+
+    @Test
     fun resolvingAFileWithoutConflictFailsAndKeepsIt() {
         commit(base)
 

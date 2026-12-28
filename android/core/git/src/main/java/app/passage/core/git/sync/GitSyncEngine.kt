@@ -234,6 +234,7 @@ class GitSyncEngine(private val hostKeyStore: PinnedHostKeyStore) {
                     isClean = status.isClean,
                     hasUncommittedChanges = status.hasUncommittedChanges(),
                     uncommittedFiles = uncommitted.distinct(),
+                    conflictedFiles = status.conflicting.sorted(),
                     aheadCount = ahead,
                     behindCount = behind,
                     currentBranch = branch

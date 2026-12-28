@@ -395,7 +395,7 @@ fun SyncScreen(
                             Button(
                                 onClick = { viewModel.pull() },
                                 modifier = Modifier.weight(1f),
-                                enabled = operation !is SyncUiOperation.Pulling && operation !is SyncUiOperation.Pushing
+                                enabled = !operation.isBusy
                             ) {
                                 if (operation is SyncUiOperation.Pulling) {
                                     CircularProgressIndicator(modifier = Modifier.size(18.dp), color = MaterialTheme.colorScheme.onPrimary)
@@ -411,7 +411,7 @@ fun SyncScreen(
                             FilledTonalButton(
                                 onClick = { viewModel.push() },
                                 modifier = Modifier.weight(1f),
-                                enabled = operation !is SyncUiOperation.Pulling && operation !is SyncUiOperation.Pushing
+                                enabled = !operation.isBusy
                             ) {
                                 if (operation is SyncUiOperation.Pushing) {
                                     CircularProgressIndicator(modifier = Modifier.size(18.dp))
@@ -435,8 +435,8 @@ fun SyncScreen(
             }
 
             // Section 3: Merge Conflicts Handler
-            if (operation is SyncUiOperation.Conflict) {
-                val conflictOp = operation as SyncUiOperation.Conflict
+            val conflictedFiles = repoStatus?.conflictedFiles.orEmpty()
+            if (conflictedFiles.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(20.dp))
 
                 Card(
@@ -463,7 +463,7 @@ fun SyncScreen(
 
                         Spacer(modifier = Modifier.height(8.dp))
 
-                        conflictOp.conflictedFiles.forEach { filePath ->
+                        conflictedFiles.forEach { filePath ->
                             Surface(
                                 color = MaterialTheme.colorScheme.surface,
                                 shape = MaterialTheme.shapes.small,
@@ -475,13 +475,22 @@ fun SyncScreen(
                                     Text(text = filePath, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        OutlinedButton(onClick = { viewModel.resolveConflict(filePath, ConflictStrategy.THEIRS) }) {
+                                        OutlinedButton(
+                                            onClick = { viewModel.resolveConflict(filePath, ConflictStrategy.THEIRS) },
+                                            enabled = !operation.isBusy
+                                        ) {
                                             Text("Aceitar Remoto")
                                         }
-                                        OutlinedButton(onClick = { viewModel.resolveConflict(filePath, ConflictStrategy.OURS) }) {
+                                        OutlinedButton(
+                                            onClick = { viewModel.resolveConflict(filePath, ConflictStrategy.OURS) },
+                                            enabled = !operation.isBusy
+                                        ) {
                                             Text("Manter Local")
                                         }
-                                        OutlinedButton(onClick = { viewModel.resolveConflict(filePath, ConflictStrategy.KEEP_BOTH) }) {
+                                        OutlinedButton(
+                                            onClick = { viewModel.resolveConflict(filePath, ConflictStrategy.KEEP_BOTH) },
+                                            enabled = !operation.isBusy
+                                        ) {
                                             Text("Manter Ambos")
                                         }
                                     }

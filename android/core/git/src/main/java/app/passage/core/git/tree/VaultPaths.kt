@@ -24,4 +24,17 @@ object VaultPaths {
         }
         return target
     }
+
+    /**
+     * Like [resolve], but a symlink in the last segment is not followed: the result is the entry
+     * itself. Deleting must use this, or it would delete the secret the link points to.
+     */
+    fun resolveEntry(vaultDir: File, relativePath: String): File {
+        val entry = File(relativePath)
+        if (entry.name.isEmpty() || entry.name == "." || entry.name == ".." || entry.name == ".git") {
+            throw SecurityException("Caminho inválido: $relativePath")
+        }
+        val parent = entry.parentFile?.let { resolve(vaultDir, it.path) } ?: vaultDir.canonicalFile
+        return File(parent, entry.name)
+    }
 }

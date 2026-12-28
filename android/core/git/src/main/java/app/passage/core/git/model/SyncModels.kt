@@ -12,6 +12,7 @@ data class GitRepoStatus(
     val isClean: Boolean,
     val hasUncommittedChanges: Boolean,
     val uncommittedFiles: List<String>,
+    val conflictedFiles: List<String>,
     val aheadCount: Int,
     val behindCount: Int,
     val currentBranch: String

@@ -62,10 +62,8 @@ class SecretEditorViewModel(
         if (!existingSecretPath.isNullOrEmpty()) {
             isEditMode = true
             originalPath = existingSecretPath
-            val cleanPath = existingSecretPath.removeSuffix(".age")
-            val segments = cleanPath.split("/")
-            name.value = segments.last()
-            folder = segments.dropLast(1).joinToString("/")
+            name.value = SecretPath.nameOf(existingSecretPath)
+            folder = SecretPath.folderOf(existingSecretPath)
 
             viewModelScope.launch {
                 getSecretDetailUseCase(existingSecretPath).fold(
@@ -121,20 +119,22 @@ class SecretEditorViewModel(
         }
     }
 
-    fun save(onSuccess: (savedPath: String) -> Unit) {
+    /** The screen leaves when [saveState] becomes Success, so a rotation while saving is harmless. */
+    fun save() {
         // Saving an unloaded form would replace the secret with blank fields
-        if (!_isReady.value || _saveState.value is EditorSaveState.Saving) return
+        val state = _saveState.value
+        if (!_isReady.value || state is EditorSaveState.Saving || state is EditorSaveState.Success) return
 
-        val cleanName = name.value.trim().removeSuffix(".age")
-        SecretNameValidator.validate(cleanName)?.let { message ->
-            _saveState.value = EditorSaveState.Error(message)
-            return
+        val relativePath = SecretPath.target(folder, name.value, originalPath)
+        if (relativePath != originalPath) {
+            SecretNameValidator.validate(SecretPath.cleanName(name.value))?.let { message ->
+                _saveState.value = EditorSaveState.Error(message)
+                return
+            }
         }
 
-        val relativePath = if (folder.isNotEmpty()) "$folder/$cleanName.age" else "$cleanName.age"
-
         val secretDetail = SecretDetail(
-            name = cleanName,
+            name = SecretPath.nameOf(relativePath),
             relativePath = relativePath,
             password = password.value,
             attributes = attributes.value,
@@ -146,7 +146,6 @@ class SecretEditorViewModel(
             saveSecretUseCase(relativePath, secretDetail, originalPath = originalPath).fold(
                 onSuccess = {
                     _saveState.value = EditorSaveState.Success(relativePath)
-                    onSuccess(relativePath)
                 },
                 onFailure = { error ->
                     _saveState.value = EditorSaveState.Error(

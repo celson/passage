@@ -95,8 +95,10 @@ fun SecretEditorScreen(
     }
 
     LaunchedEffect(saveState) {
-        if (saveState is EditorSaveState.Error) {
-            snackbarHostState.showSnackbar((saveState as EditorSaveState.Error).message)
+        when (val state = saveState) {
+            is EditorSaveState.Success -> onSavedSuccess(state.savedPath)
+            is EditorSaveState.Error -> snackbarHostState.showSnackbar(state.message)
+            else -> {}
         }
     }
 
@@ -119,7 +121,7 @@ fun SecretEditorScreen(
                         )
                     } else {
                         Button(
-                            onClick = { viewModel.save(onSavedSuccess) },
+                            onClick = { viewModel.save() },
                             enabled = isReady && name.isNotBlank() && password.isNotBlank(),
                             modifier = Modifier.padding(end = 8.dp)
                         ) {

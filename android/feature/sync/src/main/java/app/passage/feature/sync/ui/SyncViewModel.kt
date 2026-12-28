@@ -33,9 +33,13 @@ sealed class SyncUiOperation {
     data class Cloning(val task: String, val percent: Float) : SyncUiOperation()
     data object Pulling : SyncUiOperation()
     data object Pushing : SyncUiOperation()
+    data object Resolving : SyncUiOperation()
     data class Success(val message: String) : SyncUiOperation()
     data class Error(val message: String) : SyncUiOperation()
-    data class Conflict(val conflictedFiles: List<String>) : SyncUiOperation()
+
+    /** True while an operation uses the repository: another one must not start. */
+    val isBusy: Boolean
+        get() = this is Cloning || this is Pulling || this is Pushing || this is Resolving
 }
 
 /** SSH host key waiting for the user's decision; [changed] means the host was pinned to another key. */
@@ -130,11 +134,11 @@ class SyncViewModel(
 
     fun refreshStatus() {
         if (!isCloned) return
-        viewModelScope.launch {
-            gitSyncEngine.getStatus(vaultDir).onSuccess {
-                _repoStatus.value = it
-            }
-        }
+        viewModelScope.launch { loadStatus() }
+    }
+
+    private suspend fun loadStatus() {
+        gitSyncEngine.getStatus(vaultDir).onSuccess { _repoStatus.value = it }
     }
 
     fun cloneVault(url: String, onSuccess: () -> Unit) {
@@ -176,7 +180,7 @@ class SyncViewModel(
     }
 
     fun pull() {
-        if (!isCloned) return
+        if (!isCloned || _operation.value.isBusy) return
         viewModelScope.launch {
             _operation.value = SyncUiOperation.Pulling
             val result = gitSyncEngine.pull(vaultDir, getAuth())
@@ -185,7 +189,7 @@ class SyncViewModel(
     }
 
     fun push() {
-        if (!isCloned) return
+        if (!isCloned || _operation.value.isBusy) return
         viewModelScope.launch {
             _operation.value = SyncUiOperation.Pushing
             val result = gitSyncEngine.commitAndPush(
@@ -198,16 +202,21 @@ class SyncViewModel(
     }
 
     fun resolveConflict(relativePath: String, strategy: ConflictStrategy) {
+        // A second tap would resolve the same file twice
+        if (_operation.value.isBusy) return
+        _operation.value = SyncUiOperation.Resolving
         viewModelScope.launch {
-            gitSyncEngine.resolveConflict(vaultDir, relativePath, strategy).fold(
+            val result = gitSyncEngine.resolveConflict(vaultDir, relativePath, strategy)
+            // Before leaving Resolving, so the buttons of a resolved file are never enabled again
+            loadStatus()
+            result.fold(
                 onSuccess = {
-                    refreshStatus()
                     refreshPendingRecipients()
-                    _operation.value =
-                        SyncUiOperation.Success("Conflito em $relativePath resolvido. Toque em Push para enviar.")
+                    val remaining = _repoStatus.value?.conflictedFiles.orEmpty().size
+                    val next = if (remaining == 0) "Toque em Push para enviar." else "Falta(m) $remaining."
+                    _operation.value = SyncUiOperation.Success("Conflito em $relativePath resolvido. $next")
                 },
                 onFailure = { error ->
-                    refreshStatus()
                     _operation.value = SyncUiOperation.Error(
                         "Não foi possível resolver o conflito em $relativePath: ${error.message ?: "erro desconhecido"}"
                     )
@@ -224,7 +233,8 @@ class SyncViewModel(
                 refreshPendingRecipients()
             }
             is SyncResult.HasConflicts -> {
-                _operation.value = SyncUiOperation.Conflict(result.conflictedFiles)
+                // The screen lists the conflicts from the repository status
+                _operation.value = SyncUiOperation.Idle
                 refreshStatus()
                 refreshPendingRecipients()
             }

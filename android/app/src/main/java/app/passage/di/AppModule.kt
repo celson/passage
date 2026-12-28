@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.flow
 import org.koin.core.module.dsl.viewModel
 import org.koin.dsl.module
 import java.io.File
+import java.nio.file.Files
 
 val appModule = module {
     // Core Managers
@@ -93,7 +94,9 @@ val appModule = module {
             ): Result<Unit> = runCatching {
                 val file = VaultPaths.resolve(repoDir, relativePath)
                 val source = originalPath?.let { VaultPaths.resolve(repoDir, it) }
-                val isNewFile = source != file
+                // Compared and deleted as entries: a symlink must not stand for the secret it points to
+                val sourceEntry = originalPath?.let { VaultPaths.resolveEntry(repoDir, it) }
+                val isNewFile = sourceEntry != VaultPaths.resolveEntry(repoDir, relativePath)
                 check(!isNewFile || !file.exists()) {
                     "Já existe um segredo em $relativePath. Escolha outro nome."
                 }
@@ -113,8 +116,8 @@ val appModule = module {
                 VaultFiles.writeAtomically(file, encrypted, replace = !isNewFile)
 
                 // Rename: the old file goes only after the new one is safely on disk
-                if (source != null && isNewFile) {
-                    check(source.delete()) {
+                if (sourceEntry != null && isNewFile) {
+                    check(sourceEntry.delete()) {
                         "O segredo foi salvo em $relativePath, mas o arquivo antigo não pôde ser removido."
                     }
                 }
@@ -131,8 +134,8 @@ val appModule = module {
             }
 
             override suspend fun deleteSecret(relativePath: String): Result<Unit> = runCatching {
-                val file = VaultPaths.resolve(repoDir, relativePath)
-                if (file.exists()) file.delete()
+                Files.deleteIfExists(VaultPaths.resolveEntry(repoDir, relativePath).toPath())
+                Unit
             }
 
             override suspend fun searchSecrets(query: String): List<SecretItem> {

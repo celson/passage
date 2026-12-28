@@ -58,6 +58,11 @@ fun AppNavHost(
                 onSyncClick = {
                     navController.navigate(Screen.Sync.route)
                 },
+                onDraftClick = { draft ->
+                    navController.navigate(
+                        Screen.SecretEditor.createRoute(folder = draft.folder, existingPath = draft.existingPath)
+                    )
+                },
                 viewModel = viewModel
             )
         }

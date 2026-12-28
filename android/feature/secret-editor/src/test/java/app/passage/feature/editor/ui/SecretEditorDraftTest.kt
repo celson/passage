@@ -7,9 +7,11 @@ import app.passage.core.domain.repository.SecretRepository
 import app.passage.core.domain.usecase.GetSecretDetailUseCase
 import app.passage.core.domain.usecase.SaveSecretUseCase
 import app.passage.core.security.DraftStore
+import app.passage.core.security.SavedDraft
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -22,6 +24,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.FileNotFoundException
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SecretEditorDraftTest {
@@ -31,6 +34,8 @@ class SecretEditorDraftTest {
         var onLock: (() -> Boolean)? = null
         var full = false
         var unblocked = 0
+        override val savedDrafts = MutableStateFlow(emptyList<SavedDraft>())
+        override fun refresh() = Unit
 
         override fun load(key: String) = stored[key]
         override fun save(key: String, draft: ByteArray) {
@@ -46,6 +51,8 @@ class SecretEditorDraftTest {
         var secret = SecretDetail("site", "web/site", "antiga", listOf("login" to "ana"), "nota")
         var loadFailure: Exception? = null
         var saveFailure: Exception? = null
+        var savedPath: String? = null
+        var savedFrom: String? = null
 
         override fun getVaultTree(): Flow<VaultFolder> = emptyFlow()
         override suspend fun getSecretDetail(relativePath: String) =
@@ -56,7 +63,11 @@ class SecretEditorDraftTest {
             secret: SecretDetail,
             recipientsOverride: List<String>?,
             originalPath: String?
-        ): Result<Unit> = saveFailure?.let { Result.failure(it) } ?: Result.success(Unit)
+        ): Result<Unit> {
+            savedPath = relativePath
+            savedFrom = originalPath
+            return saveFailure?.let { Result.failure(it) } ?: Result.success(Unit)
+        }
 
         override suspend fun deleteSecret(relativePath: String) = Result.success(Unit)
         override suspend fun searchSecrets(query: String) = emptyList<SecretItem>()
@@ -219,6 +230,33 @@ class SecretEditorDraftTest {
         repository.loadFailure = IllegalStateException("falha")
         open().discardEdits()
         assertEquals(1, drafts.stored.size)
+    }
+
+    @Test
+    fun theDraftOfAMissingSecretIsSavedAsANewOne() {
+        open().onPasswordChanged("nova")
+        settle()
+        repository.loadFailure = FileNotFoundException("web/site.age")
+
+        val viewModel = open()
+        assertTrue(viewModel.pendingDraft.value!!.secretMissing)
+        assertNull(viewModel.loadError.value)
+        viewModel.restoreDraft()
+        assertEquals("nova", viewModel.password.value)
+
+        viewModel.save()
+        settle()
+        assertEquals("web/site.age", repository.savedPath)
+        assertNull(repository.savedFrom)
+        assertTrue(drafts.stored.isEmpty())
+    }
+
+    @Test
+    fun aMissingSecretWithoutADraftShowsTheError() {
+        repository.loadFailure = FileNotFoundException("web/site.age")
+        val viewModel = open()
+        assertNotNull(viewModel.loadError.value)
+        assertFalse(viewModel.isReady.value)
     }
 
     @Test

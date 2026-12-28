@@ -71,6 +71,32 @@ class EditorDraftStoreTest {
     }
 
     @Test
+    fun listsDraftsNewestFirst() {
+        store.save(DraftStore.editKey("web/site"), draft)
+        draftsDir.listFiles()!!.single().setLastModified(now - 60_000L)
+        store.save(DraftStore.newKey("casa"), draft)
+
+        val new = SavedDraft(existingPath = null, folder = "casa")
+        val edit = SavedDraft(existingPath = "web/site", folder = "web")
+        assertEquals(listOf(new, edit), store.savedDrafts.value)
+
+        store.delete(DraftStore.newKey("casa"))
+        assertEquals(listOf(edit), store.savedDrafts.value)
+    }
+
+    @Test
+    fun listsDraftsAgainAfterUnlocking() {
+        store.save(DraftStore.newKey(""), draft)
+        vaultLock.lock()
+        store.refresh()
+        assertEquals(emptyList<SavedDraft>(), store.savedDrafts.value)
+
+        unlock()
+        store.refresh()
+        assertEquals(listOf(SavedDraft(existingPath = null, folder = "")), store.savedDrafts.value)
+    }
+
+    @Test
     fun draftsExpire() {
         store.save("a", draft)
         now += EditorDraftStore.MAX_AGE_MS - 60_000L

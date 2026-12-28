@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
+import java.io.FileNotFoundException
 
 sealed class EditorSaveState {
     data object Idle : EditorSaveState()
@@ -25,7 +26,12 @@ sealed class EditorSaveState {
 }
 
 /** Edits left by an earlier visit, waiting for the user to restore or discard them. */
-data class PendingDraft(val edited: EditorForm, val secretChanged: Boolean)
+data class PendingDraft(
+    val edited: EditorForm,
+    val secretChanged: Boolean = false,
+    /** The secret is gone, so saving creates a new one. */
+    val secretMissing: Boolean = false
+)
 
 class SecretEditorViewModel(
     private val saveSecretUseCase: SaveSecretUseCase,
@@ -138,6 +144,21 @@ class SecretEditorViewModel(
         _isReady.value = true
     }
 
+    /**
+     * A sync may rename or remove a secret that has a draft. Offers it as a new secret, in the same
+     * folder. Returns false when there is nothing to offer.
+     */
+    private fun offerDraftOfMissingSecret(): Boolean {
+        val draft = drafts.load(draftKey)?.let(EditorDraft::decode) ?: return false
+        isEditMode = false
+        originalPath = null
+        draftStored = true
+        _pendingDraft.value = PendingDraft(draft.edited, secretMissing = true)
+        pristineForm = currentForm()
+        _isReady.value = true
+        return true
+    }
+
     fun restoreDraft() {
         val draft = _pendingDraft.value ?: return
         name.value = draft.edited.name
@@ -187,8 +208,10 @@ class SecretEditorViewModel(
                         onFormLoaded(currentForm().copy(name = SecretPath.nameOf(existingSecretPath)))
                     },
                     onFailure = { error ->
-                        _loadError.value = "Não foi possível abrir o segredo: " +
-                            (error.message ?: "falha ao descriptografar")
+                        if (error !is FileNotFoundException || !offerDraftOfMissingSecret()) {
+                            _loadError.value = "Não foi possível abrir o segredo: " +
+                                (error.message ?: "falha ao descriptografar")
+                        }
                     }
                 )
             }

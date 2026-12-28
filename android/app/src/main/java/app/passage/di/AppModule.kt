@@ -173,7 +173,7 @@ val appModule = module {
     single { DeleteSecretUseCase(get()) }
 
     // ViewModels
-    viewModel { VaultViewModel(get()) }
+    viewModel { VaultViewModel(get(), get()) }
     viewModel { SecretDetailViewModel(get(), get(), get()) }
     viewModel { SecretEditorViewModel(get(), get(), get()) }
     viewModel {

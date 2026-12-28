@@ -28,7 +28,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -44,6 +46,8 @@ import androidx.lifecycle.viewModelScope
 import app.passage.core.domain.model.SecretItem
 import app.passage.core.domain.model.VaultFolder
 import app.passage.core.domain.usecase.GetVaultTreeUseCase
+import app.passage.core.security.DraftStore
+import app.passage.core.security.SavedDraft
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -60,8 +64,16 @@ sealed class VaultUiState {
 }
 
 class VaultViewModel(
-    private val getVaultTreeUseCase: GetVaultTreeUseCase
+    private val getVaultTreeUseCase: GetVaultTreeUseCase,
+    draftStore: DraftStore
 ) : ViewModel() {
+
+    val savedDrafts: StateFlow<List<SavedDraft>> = draftStore.savedDrafts
+
+    init {
+        // This ViewModel is created anew each time the vault is unlocked
+        draftStore.refresh()
+    }
 
     val uiState: StateFlow<VaultUiState> = getVaultTreeUseCase()
         .map<VaultFolder, VaultUiState> { folder -> VaultUiState.Success(folder) }
@@ -94,9 +106,11 @@ fun VaultScreen(
     onSecretClick: (relativePath: String) -> Unit,
     onAddSecretClick: (currentFolder: String) -> Unit,
     onSyncClick: () -> Unit,
+    onDraftClick: (SavedDraft) -> Unit,
     viewModel: VaultViewModel
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val savedDrafts by viewModel.savedDrafts.collectAsState()
     val currentPath by viewModel.currentPath.collectAsState()
     var searchQuery by remember { mutableStateOf("") }
     var isSearching by remember { mutableStateOf(false) }
@@ -168,6 +182,11 @@ fun VaultScreen(
                     }
 
                     LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        // Shown in every folder: locking the vault sends the user back to the root
+                        items(savedDrafts) { draft ->
+                            DraftRow(draft = draft, onClick = { onDraftClick(draft) })
+                        }
+
                         // Subfolders
                         items(activeFolder.subfolders) { subfolder ->
                             FolderRow(
@@ -186,6 +205,35 @@ fun VaultScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DraftRow(draft: SavedDraft, onClick: () -> Unit) {
+    val path = draft.existingPath
+    val message = when {
+        path != null -> "Há alterações não salvas em ${path.removeSuffix(".age")}"
+        draft.folder.isEmpty() -> "Há um segredo novo não salvo"
+        else -> "Há um segredo novo não salvo em ${draft.folder}"
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = onClick) { Text("Abrir") }
         }
     }
 }

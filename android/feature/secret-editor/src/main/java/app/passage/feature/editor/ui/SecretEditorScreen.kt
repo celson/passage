@@ -113,10 +113,12 @@ fun SecretEditorScreen(
             text = {
                 Text(
                     "Há alterações que não foram salvas." +
-                        if (draft.secretChanged) {
-                            " O segredo mudou desde então: ao restaurar e salvar, você substitui a versão atual."
-                        } else {
-                            ""
+                        when {
+                            draft.secretMissing ->
+                                " O segredo original não existe mais: ao restaurar e salvar, você cria um novo."
+                            draft.secretChanged ->
+                                " O segredo mudou desde então: ao restaurar e salvar, você substitui a versão atual."
+                            else -> ""
                         }
                 )
             },

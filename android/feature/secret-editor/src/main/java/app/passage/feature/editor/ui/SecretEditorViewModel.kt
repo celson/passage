@@ -31,6 +31,16 @@ class SecretEditorViewModel(
     var isEditMode: Boolean = false
         private set
 
+    private var initialized = false
+    private var originalPath: String? = null
+
+    /** False until the form may be saved: an existing secret has to be loaded first. */
+    private val _isReady = MutableStateFlow(false)
+    val isReady: StateFlow<Boolean> = _isReady.asStateFlow()
+
+    private val _loadError = MutableStateFlow<String?>(null)
+    val loadError: StateFlow<String?> = _loadError.asStateFlow()
+
     val name = MutableStateFlow("")
     val password = MutableStateFlow("")
     val attributes = MutableStateFlow<List<Pair<String, String>>>(emptyList())
@@ -45,26 +55,39 @@ class SecretEditorViewModel(
     val passwordStrength: StateFlow<Pair<Double, PasswordStrength>> = _passwordStrength.asStateFlow()
 
     fun initialize(folderPath: String, existingSecretPath: String?) {
+        // The screen calls this again after rotation; reloading would discard the edits
+        if (initialized) return
+        initialized = true
+
         if (!existingSecretPath.isNullOrEmpty()) {
             isEditMode = true
+            originalPath = existingSecretPath
             val cleanPath = existingSecretPath.removeSuffix(".age")
             val segments = cleanPath.split("/")
             name.value = segments.last()
             folder = segments.dropLast(1).joinToString("/")
 
             viewModelScope.launch {
-                getSecretDetailUseCase(existingSecretPath).onSuccess { secret ->
-                    password.value = secret.password
-                    _passwordStrength.value = PasswordGenerator.calculateStrength(secret.password)
-                    attributes.value = secret.attributes.map { it.key to it.value }
-                    notes.value = secret.notes
-                }
+                getSecretDetailUseCase(existingSecretPath).fold(
+                    onSuccess = { secret ->
+                        password.value = secret.password
+                        _passwordStrength.value = PasswordGenerator.calculateStrength(secret.password)
+                        attributes.value = secret.attributes
+                        notes.value = secret.notes
+                        _isReady.value = true
+                    },
+                    onFailure = { error ->
+                        _loadError.value = "Não foi possível abrir o segredo: " +
+                            (error.message ?: "falha ao descriptografar")
+                    }
+                )
             }
         } else {
             isEditMode = false
             folder = folderPath
             // Pre-add common attribute
             attributes.value = listOf("login" to "")
+            _isReady.value = true
         }
     }
 
@@ -99,6 +122,9 @@ class SecretEditorViewModel(
     }
 
     fun save(onSuccess: (savedPath: String) -> Unit) {
+        // Saving an unloaded form would replace the secret with blank fields
+        if (!_isReady.value || _saveState.value is EditorSaveState.Saving) return
+
         val cleanName = name.value.trim().removeSuffix(".age")
         SecretNameValidator.validate(cleanName)?.let { message ->
             _saveState.value = EditorSaveState.Error(message)
@@ -107,25 +133,17 @@ class SecretEditorViewModel(
 
         val relativePath = if (folder.isNotEmpty()) "$folder/$cleanName.age" else "$cleanName.age"
 
-        val attrMap = mutableMapOf<String, String>()
-        for ((k, v) in attributes.value) {
-            val trimmedKey = k.trim()
-            if (trimmedKey.isNotEmpty()) {
-                attrMap[trimmedKey] = v.trim()
-            }
-        }
-
         val secretDetail = SecretDetail(
             name = cleanName,
             relativePath = relativePath,
             password = password.value,
-            attributes = attrMap,
-            notes = notes.value.trim()
+            attributes = attributes.value,
+            notes = notes.value
         )
 
+        _saveState.value = EditorSaveState.Saving
         viewModelScope.launch {
-            _saveState.value = EditorSaveState.Saving
-            saveSecretUseCase(relativePath, secretDetail).fold(
+            saveSecretUseCase(relativePath, secretDetail, originalPath = originalPath).fold(
                 onSuccess = {
                     _saveState.value = EditorSaveState.Success(relativePath)
                     onSuccess(relativePath)

@@ -13,6 +13,7 @@ import app.passage.core.git.ssh.PinnedHostKeyStore
 import app.passage.core.git.sync.GitSyncEngine
 import app.passage.core.git.tree.GopassTreeWalker
 import app.passage.core.git.tree.RecipientTrustStore
+import app.passage.core.git.tree.VaultFiles
 import app.passage.core.git.tree.VaultPaths
 import app.passage.core.git.tree.VaultItem
 import app.passage.core.security.BiometricAuthManager
@@ -22,6 +23,7 @@ import app.passage.core.security.SshKeyStore
 import app.passage.core.security.VaultLock
 import app.passage.crypto.AgeCryptoManager
 import app.passage.crypto.ageUserMessage
+import app.passage.crypto.GopassAttribute
 import app.passage.crypto.GopassSecret
 import app.passage.feature.detail.ui.SecretDetailViewModel
 import app.passage.feature.editor.ui.SecretEditorViewModel
@@ -78,7 +80,7 @@ val appModule = module {
                     name = file.name.removeSuffix(".age"),
                     relativePath = relativePath,
                     password = gopassSecret.password,
-                    attributes = gopassSecret.orderedAttributes(),
+                    attributes = gopassSecret.attributes.map { it.key to it.value },
                     notes = gopassSecret.notes
                 )
             }
@@ -86,15 +88,36 @@ val appModule = module {
             override suspend fun saveSecret(
                 relativePath: String,
                 secret: SecretDetail,
-                recipientsOverride: List<String>?
+                recipientsOverride: List<String>?,
+                originalPath: String?
             ): Result<Unit> = runCatching {
-                val recipients = recipientsOverride ?: trustedRecipientsFor(relativePath)
-                val gopassSecret = GopassSecret(secret.password, secret.attributes, secret.attributes.keys.toList(), secret.notes)
-                val encrypted = crypto.encryptSecret(gopassSecret, recipients).getOrThrow()
-
                 val file = VaultPaths.resolve(repoDir, relativePath)
-                file.parentFile?.mkdirs()
-                file.writeBytes(encrypted)
+                val source = originalPath?.let { VaultPaths.resolve(repoDir, it) }
+                val isNewFile = source != file
+                check(!isNewFile || !file.exists()) {
+                    "Já existe um segredo em $relativePath. Escolha outro nome."
+                }
+
+                val recipients = recipientsOverride ?: trustedRecipientsFor(relativePath)
+                val gopassSecret = GopassSecret(
+                    password = secret.password,
+                    attributes = secret.attributes.map { GopassAttribute(it.first, it.second) },
+                    notes = secret.notes
+                )
+                val encrypted = if (source == null) {
+                    crypto.encryptSecret(gopassSecret, recipients)
+                } else {
+                    crypto.updateSecret(source.readBytes(), identityStore.getIdentities(), gopassSecret, recipients)
+                }.getOrElse { throw IllegalStateException(it.ageUserMessage(), it) }
+
+                VaultFiles.writeAtomically(file, encrypted, replace = !isNewFile)
+
+                // Rename: the old file goes only after the new one is safely on disk
+                if (source != null && isNewFile) {
+                    check(source.delete()) {
+                        "O segredo foi salvo em $relativePath, mas o arquivo antigo não pôde ser removido."
+                    }
+                }
             }
 
             /** Recipients files come from the remote: only a set the user approved is used to encrypt. */
@@ -152,12 +175,4 @@ val appModule = module {
             vaultDir = File(context.filesDir, "vault")
         )
     }
-}
-
-/** Attributes in the order they appear in the file (the engine returns them as an unordered map). */
-private fun GopassSecret.orderedAttributes(): Map<String, String> {
-    val ordered = LinkedHashMap<String, String>()
-    attributeOrder.forEach { key -> attributes[key]?.let { ordered[key] = it } }
-    attributes.forEach { (key, value) -> ordered.putIfAbsent(key, value) }
-    return ordered
 }

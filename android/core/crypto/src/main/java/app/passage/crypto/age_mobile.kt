@@ -725,6 +725,8 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -753,6 +755,8 @@ internal interface UniffiLib : Library {
     fun uniffi_age_mobile_fn_func_parse_recipients_file(`content`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_age_mobile_fn_func_serialize_gopass_secret(`secret`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_age_mobile_fn_func_update_gopass_secret(`raw`: RustBuffer.ByValue,`secret`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun ffi_age_mobile_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -880,6 +884,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_age_mobile_checksum_func_serialize_gopass_secret(
     ): Short
+    fun uniffi_age_mobile_checksum_func_update_gopass_secret(
+    ): Short
     fun ffi_age_mobile_uniffi_contract_version(
     ): Int
     
@@ -915,7 +921,10 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_age_mobile_checksum_func_parse_recipients_file() != 22480.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_age_mobile_checksum_func_serialize_gopass_secret() != 40140.toShort()) {
+    if (lib.uniffi_age_mobile_checksum_func_serialize_gopass_secret() != 27701.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_age_mobile_checksum_func_update_gopass_secret() != 14750.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -1099,6 +1108,41 @@ public object FfiConverterTypeAgeKeyPair: FfiConverterRustBuffer<AgeKeyPair> {
 
 
 /**
+ * One `key: value` line. A list of these (not a map) keeps file order and repeated keys.
+ */
+data class GopassAttribute (
+    var `key`: kotlin.String, 
+    var `value`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeGopassAttribute: FfiConverterRustBuffer<GopassAttribute> {
+    override fun read(buf: ByteBuffer): GopassAttribute {
+        return GopassAttribute(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: GopassAttribute) = (
+            FfiConverterString.allocationSize(value.`key`) +
+            FfiConverterString.allocationSize(value.`value`)
+    )
+
+    override fun write(value: GopassAttribute, buf: ByteBuffer) {
+            FfiConverterString.write(value.`key`, buf)
+            FfiConverterString.write(value.`value`, buf)
+    }
+}
+
+
+
+/**
  * A parsed secret in gopass format.
  */
 data class GopassSecret (
@@ -1107,15 +1151,12 @@ data class GopassSecret (
      */
     var `password`: kotlin.String, 
     /**
-     * Key-value attributes (e.g. "login", "url", "otpauth", "recovery_keys")
+     * Attributes (e.g. "login", "url", "otpauth") in file order. A bare `otpauth://` line
+     * is reported under the "otpauth" key.
      */
-    var `attributes`: Map<kotlin.String, kotlin.String>, 
+    var `attributes`: List<GopassAttribute>, 
     /**
-     * Attribute keys in the order they appear in the file (a HashMap has no order)
-     */
-    var `attributeOrder`: List<kotlin.String>, 
-    /**
-     * Freeform notes or comments
+     * Freeform notes or comments: every line that is not the password or an attribute
      */
     var `notes`: kotlin.String
 ) {
@@ -1130,23 +1171,20 @@ public object FfiConverterTypeGopassSecret: FfiConverterRustBuffer<GopassSecret>
     override fun read(buf: ByteBuffer): GopassSecret {
         return GopassSecret(
             FfiConverterString.read(buf),
-            FfiConverterMapStringString.read(buf),
-            FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceTypeGopassAttribute.read(buf),
             FfiConverterString.read(buf),
         )
     }
 
     override fun allocationSize(value: GopassSecret) = (
             FfiConverterString.allocationSize(value.`password`) +
-            FfiConverterMapStringString.allocationSize(value.`attributes`) +
-            FfiConverterSequenceString.allocationSize(value.`attributeOrder`) +
+            FfiConverterSequenceTypeGopassAttribute.allocationSize(value.`attributes`) +
             FfiConverterString.allocationSize(value.`notes`)
     )
 
     override fun write(value: GopassSecret, buf: ByteBuffer) {
             FfiConverterString.write(value.`password`, buf)
-            FfiConverterMapStringString.write(value.`attributes`, buf)
-            FfiConverterSequenceString.write(value.`attributeOrder`, buf)
+            FfiConverterSequenceTypeGopassAttribute.write(value.`attributes`, buf)
             FfiConverterString.write(value.`notes`, buf)
     }
 }
@@ -1426,35 +1464,24 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
 /**
  * @suppress
  */
-public object FfiConverterMapStringString: FfiConverterRustBuffer<Map<kotlin.String, kotlin.String>> {
-    override fun read(buf: ByteBuffer): Map<kotlin.String, kotlin.String> {
+public object FfiConverterSequenceTypeGopassAttribute: FfiConverterRustBuffer<List<GopassAttribute>> {
+    override fun read(buf: ByteBuffer): List<GopassAttribute> {
         val len = buf.getInt()
-        return buildMap<kotlin.String, kotlin.String>(len) {
-            repeat(len) {
-                val k = FfiConverterString.read(buf)
-                val v = FfiConverterString.read(buf)
-                this[k] = v
-            }
+        return List<GopassAttribute>(len) {
+            FfiConverterTypeGopassAttribute.read(buf)
         }
     }
 
-    override fun allocationSize(value: Map<kotlin.String, kotlin.String>): ULong {
-        val spaceForMapSize = 4UL
-        val spaceForChildren = value.map { (k, v) ->
-            FfiConverterString.allocationSize(k) +
-            FfiConverterString.allocationSize(v)
-        }.sum()
-        return spaceForMapSize + spaceForChildren
+    override fun allocationSize(value: List<GopassAttribute>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeGopassAttribute.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
     }
 
-    override fun write(value: Map<kotlin.String, kotlin.String>, buf: ByteBuffer) {
+    override fun write(value: List<GopassAttribute>, buf: ByteBuffer) {
         buf.putInt(value.size)
-        // The parens on `(k, v)` here ensure we're calling the right method,
-        // which is important for compatibility with older android devices.
-        // Ref https://blog.danlew.net/2017/03/16/kotlin-puzzler-whose-line-is-it-anyways/
-        value.forEach { (k, v) ->
-            FfiConverterString.write(k, buf)
-            FfiConverterString.write(v, buf)
+        value.iterator().forEach {
+            FfiConverterTypeGopassAttribute.write(it, buf)
         }
     }
 }
@@ -1539,12 +1566,24 @@ public object FfiConverterMapStringString: FfiConverterRustBuffer<Map<kotlin.Str
     
 
         /**
-         * Serializes a GopassSecret into the standard gopass text format.
+         * Serializes a new GopassSecret into the standard gopass text format.
          */ fun `serializeGopassSecret`(`secret`: GopassSecret): kotlin.String {
             return FfiConverterString.lift(
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_age_mobile_fn_func_serialize_gopass_secret(
         FfiConverterTypeGopassSecret.lower(`secret`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Writes an edited secret onto the original decrypted text, preserving what was not edited.
+         */ fun `updateGopassSecret`(`raw`: kotlin.String, `secret`: GopassSecret): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_age_mobile_fn_func_update_gopass_secret(
+        FfiConverterString.lower(`raw`),FfiConverterTypeGopassSecret.lower(`secret`),_status)
 }
     )
     }

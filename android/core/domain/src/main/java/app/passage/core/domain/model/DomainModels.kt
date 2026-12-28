@@ -11,7 +11,8 @@ data class SecretDetail(
     val name: String,
     val relativePath: String,
     val password: String,
-    val attributes: Map<String, String>,
+    /** Key/value pairs in file order; keys may repeat. */
+    val attributes: List<Pair<String, String>>,
     val notes: String,
     val totpCode: String? = null
 )

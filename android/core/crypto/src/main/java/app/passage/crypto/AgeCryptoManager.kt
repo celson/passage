@@ -36,9 +36,41 @@ class AgeCryptoManager {
         armor: Boolean = false
     ): Result<ByteArray> = withContext(Dispatchers.Default) {
         runCatching {
-            val rawText = serializeGopassSecret(secret)
-            val bytes = rawText.toByteArray(Charsets.UTF_8)
-            encryptBytes(bytes, recipients, armor)
+            val bytes = serializeGopassSecret(secret).toByteArray(Charsets.UTF_8)
+            try {
+                encryptBytes(bytes, recipients, armor)
+            } finally {
+                bytes.fill(0)
+            }
+        }
+    }
+
+    /**
+     * Re-encrypts an existing secret with the edits of [secret] applied onto its original text, so
+     * the lines the model does not describe (free text, order, bare URIs) survive the edit.
+     */
+    suspend fun updateSecret(
+        encryptedExisting: ByteArray,
+        identities: List<String>,
+        secret: GopassSecret,
+        recipients: List<String>
+    ): Result<ByteArray> = withContext(Dispatchers.Default) {
+        runCatching {
+            val original = decryptBytes(encryptedExisting, identities, null)
+            var updated: ByteArray? = null
+            try {
+                // A lossy decode would corrupt non-UTF-8 content on the way back
+                val text = runCatching { original.decodeToString(throwOnInvalidSequence = true) }
+                    .getOrElse {
+                        throw IllegalStateException("O segredo não é texto UTF-8 e não pode ser editado aqui", it)
+                    }
+                val bytes = updateGopassSecret(text, secret).toByteArray(Charsets.UTF_8)
+                updated = bytes
+                encryptBytes(bytes, recipients, false)
+            } finally {
+                original.fill(0)
+                updated?.fill(0)
+            }
         }
     }
 

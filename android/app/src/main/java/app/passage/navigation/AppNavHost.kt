@@ -105,8 +105,13 @@ fun AppNavHost(
                 folder = folder,
                 existingSecretPath = existingPath,
                 onCloseClick = { navController.popBackStack() },
-                onSavedSuccess = {
-                    navController.popBackStack()
+                onSavedSuccess = { savedPath ->
+                    // After a rename the detail screen underneath points to a file that is gone
+                    if (existingPath != null && existingPath != savedPath) {
+                        navController.popBackStack(Screen.Vault.route, inclusive = false)
+                    } else {
+                        navController.popBackStack()
+                    }
                 },
                 viewModel = viewModel
             )

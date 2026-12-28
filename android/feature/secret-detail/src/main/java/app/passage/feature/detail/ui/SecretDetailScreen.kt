@@ -129,7 +129,8 @@ fun SecretDetailScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var isPasswordVisible by remember { mutableStateOf(false) }
-    var revealedAttributes by remember { mutableStateOf(emptySet<String>()) }
+    // By position: attribute keys may repeat
+    var revealedAttributes by remember { mutableStateOf(emptySet<Int>()) }
     var areNotesVisible by remember { mutableStateOf(false) }
 
     LaunchedEffect(relativePath) {
@@ -179,8 +180,11 @@ fun SecretDetailScreen(
 
                 is SecretDetailUiState.Success -> {
                     val secret = state.secret
-                    val otpEntry = secret.attributes.entries.firstOrNull {
-                        it.key.equals("otpauth", ignoreCase = true) || it.value.startsWith("otpauth://", ignoreCase = true)
+                    // Only an entry the TOTP card can show is taken out of the attribute list
+                    val otpIndex = secret.attributes.indexOfFirst { (key, value) ->
+                        (key.equals("otpauth", ignoreCase = true) ||
+                            value.startsWith("otpauth://", ignoreCase = true)) &&
+                            TotpGenerator.parseUri(value) != null
                     }
                     Column(
                         modifier = Modifier
@@ -203,9 +207,9 @@ fun SecretDetailScreen(
                             monospace = true
                         )
 
-                        if (otpEntry != null) {
+                        if (otpIndex >= 0) {
                             TotpCard(
-                                otpAuthUri = otpEntry.value,
+                                otpAuthUri = secret.attributes[otpIndex].second,
                                 onCopyTotp = { code ->
                                     viewModel.copyPassword(code)
                                     scope.launch { snackbarHostState.showSnackbar("Código 2FA copiado! Limpeza em 30s") }
@@ -214,17 +218,18 @@ fun SecretDetailScreen(
                         }
 
                         // Attributes (login, url, etc.)
-                        secret.attributes.filter { it.key != otpEntry?.key }.forEach { (key, value) ->
+                        secret.attributes.forEachIndexed { index, (key, value) ->
+                            if (index == otpIndex) return@forEachIndexed
                             SecretFieldCard(
                                 label = key.replaceFirstChar { it.uppercase() },
                                 contentName = key,
                                 value = value,
-                                isRevealed = key in revealedAttributes,
+                                isRevealed = index in revealedAttributes,
                                 onToggleReveal = {
-                                    revealedAttributes = if (key in revealedAttributes) {
-                                        revealedAttributes - key
+                                    revealedAttributes = if (index in revealedAttributes) {
+                                        revealedAttributes - index
                                     } else {
-                                        revealedAttributes + key
+                                        revealedAttributes + index
                                     }
                                 },
                                 onCopy = {

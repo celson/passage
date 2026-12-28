@@ -63,14 +63,35 @@ pub fn parse_recipients_file(content: String) -> Vec<String> {
 /// Parses a decrypted secret text payload into a structured GopassSecret
 /// (password, attributes like login/url/otpauth, and notes).
 #[uniffi::export]
-pub fn parse_gopass_secret(raw: String) -> GopassSecret {
-    gopass::parse_gopass_secret_internal(&raw)
+pub fn parse_gopass_secret(mut raw: String) -> GopassSecret {
+    let secret = gopass::parse_gopass_secret_internal(&raw);
+    raw.zeroize();
+    secret
 }
 
-/// Serializes a GopassSecret into the standard gopass text format.
+/// Serializes a new GopassSecret into the standard gopass text format.
 #[uniffi::export]
-pub fn serialize_gopass_secret(secret: GopassSecret) -> String {
-    gopass::serialize_gopass_secret_internal(&secret)
+pub fn serialize_gopass_secret(mut secret: GopassSecret) -> String {
+    let text = gopass::serialize_gopass_secret_internal(&secret);
+    wipe(&mut secret);
+    text
+}
+
+/// Writes an edited secret onto the original decrypted text, preserving what was not edited.
+#[uniffi::export]
+pub fn update_gopass_secret(mut raw: String, mut secret: GopassSecret) -> String {
+    let text = gopass::update_gopass_secret_internal(&raw, &secret);
+    raw.zeroize();
+    wipe(&mut secret);
+    text
+}
+
+fn wipe(secret: &mut GopassSecret) {
+    secret.password.zeroize();
+    secret.notes.zeroize();
+    for attribute in &mut secret.attributes {
+        attribute.value.zeroize();
+    }
 }
 
 #[cfg(test)]
@@ -127,8 +148,12 @@ mod tests {
         let parsed = parse_gopass_secret(original_text.to_string());
 
         assert_eq!(parsed.password, "MasterPassword99!");
-        assert_eq!(parsed.attributes.get("login").unwrap(), "john_doe");
-        assert_eq!(parsed.attributes.get("url").unwrap(), "https://github.com");
+        let attributes: Vec<(&str, &str)> = parsed
+            .attributes
+            .iter()
+            .map(|a| (a.key.as_str(), a.value.as_str()))
+            .collect();
+        assert_eq!(attributes, [("login", "john_doe"), ("url", "https://github.com")]);
         assert_eq!(parsed.notes, "My 2FA recovery codes: 123, 456");
 
         let serialized = serialize_gopass_secret(parsed.clone());

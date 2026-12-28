@@ -2,6 +2,7 @@ package app.passage.core.security
 
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
@@ -45,6 +46,12 @@ class VaultLock internal constructor(private val keysDir: File) {
     val state: StateFlow<State> = _state.asStateFlow()
 
     private var dataKey: ByteArray? = null
+
+    /**
+     * Time spent in the background. Lives here, not in an activity, so it survives a recreated
+     * activity for as long as the unlocked key does.
+     */
+    val autoLockTimer = AutoLockTimer(AUTO_LOCK_DELAY_MS) { SystemClock.elapsedRealtime() }
 
     /** False until the first successful [unlock], which creates the data key. */
     val isInitialized: Boolean
@@ -95,6 +102,11 @@ class VaultLock internal constructor(private val keysDir: File) {
         dataKey?.fill(0)
         dataKey = null
         _state.value = State.LOCKED
+    }
+
+    /** Locks if the app stayed in the background past the auto-lock deadline. */
+    fun lockIfExpired() {
+        if (autoLockTimer.isExpired()) lock()
     }
 
     /** Encrypts [plaintext] with the data key. Output layout: IV followed by the GCM ciphertext. */
@@ -175,6 +187,9 @@ class VaultLock internal constructor(private val keysDir: File) {
     }
 
     companion object {
+        /** Time in background after which the vault locks itself. */
+        const val AUTO_LOCK_DELAY_MS = 60_000L
+
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "passage_vault_key"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"

@@ -199,11 +199,20 @@ class SyncViewModel(
 
     fun resolveConflict(relativePath: String, strategy: ConflictStrategy) {
         viewModelScope.launch {
-            gitSyncEngine.resolveConflict(vaultDir, relativePath, strategy).onSuccess {
-                refreshStatus()
-                refreshPendingRecipients()
-                _operation.value = SyncUiOperation.Success("Conflito em $relativePath resolvido. Toque em Push para enviar.")
-            }
+            gitSyncEngine.resolveConflict(vaultDir, relativePath, strategy).fold(
+                onSuccess = {
+                    refreshStatus()
+                    refreshPendingRecipients()
+                    _operation.value =
+                        SyncUiOperation.Success("Conflito em $relativePath resolvido. Toque em Push para enviar.")
+                },
+                onFailure = { error ->
+                    refreshStatus()
+                    _operation.value = SyncUiOperation.Error(
+                        "Não foi possível resolver o conflito em $relativePath: ${error.message ?: "erro desconhecido"}"
+                    )
+                }
+            )
         }
     }
 

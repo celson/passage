@@ -243,6 +243,17 @@ class GitSyncEngine(private val hostKeyStore: PinnedHostKeyStore) {
         }
     }
 
+    /** Repository paths with an unresolved merge conflict; empty when [repoDir] is not a clone. */
+    suspend fun conflictedPaths(repoDir: File): Set<String> = withContext(Dispatchers.IO) {
+        if (!File(repoDir, Constants.DOT_GIT).exists()) return@withContext emptySet()
+        Git.open(repoDir).use { git ->
+            val cache = git.repository.readDirCache()
+            (0 until cache.entryCount).map(cache::getEntry)
+                .filter { it.stage != DirCacheEntry.STAGE_0 }
+                .mapTo(mutableSetOf()) { it.pathString }
+        }
+    }
+
     /** Blobs of a conflicted file by index stage; a side that deleted the file has no stage. */
     private fun conflictStages(git: Git, relativePath: String): Map<Int, ObjectId> {
         val cache = git.repository.readDirCache()

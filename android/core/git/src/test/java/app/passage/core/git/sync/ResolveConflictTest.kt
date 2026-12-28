@@ -187,6 +187,21 @@ class ResolveConflictTest {
         assertEquals(emptyList<String>(), conflictedFiles())
     }
 
+    @Test
+    fun conflictedPathsCoverEditAndDeleteConflictsUntilResolved() {
+        conflict(local = null, remote = theirs)
+        assertEquals(setOf("web/a.age"), runBlocking { engine.conflictedPaths(repoDir) })
+
+        resolve(ConflictStrategy.THEIRS)
+
+        assertEquals(emptySet<String>(), runBlocking { engine.conflictedPaths(repoDir) })
+    }
+
+    @Test
+    fun aFolderThatIsNotACloneHasNoConflicts() {
+        assertEquals(emptySet<String>(), runBlocking { engine.conflictedPaths(tmp.newFolder("plain")) })
+    }
+
     private fun conflictedFiles() = runBlocking { engine.getStatus(repoDir).getOrThrow().conflictedFiles }
 
     @Test

@@ -65,6 +65,7 @@ val appModule = module {
             private val crypto = get<AgeCryptoManager>()
             private val identityStore = get<IdentityStore>()
             private val recipientTrust = get<RecipientTrustStore>()
+            private val gitSyncEngine = get<GitSyncEngine>()
 
             override fun getVaultTree(): Flow<VaultFolder> = flow {
                 val rootItem = walker.buildTree(repoDir)
@@ -99,6 +100,12 @@ val appModule = module {
                 val isNewFile = sourceEntry != VaultPaths.resolveEntry(repoDir, relativePath)
                 check(!isNewFile || !file.exists()) {
                     "Já existe um segredo em $relativePath. Escolha outro nome."
+                }
+
+                // Resolving a conflict takes the versions git recorded, so an edit made now would be lost
+                val conflicted = gitSyncEngine.conflictedPaths(repoDir)
+                check(listOfNotNull(file, source).none { it.relativeTo(repoDir.canonicalFile).path in conflicted }) {
+                    "Este segredo está em conflito. Resolva o conflito em Sincronizar antes de salvar."
                 }
 
                 val recipients = recipientsOverride ?: trustedRecipientsFor(relativePath)
